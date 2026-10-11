@@ -1,0 +1,69 @@
+# client_loopback.toml —— 单机双进程回环验收配置（server 与 client 同机 127.0.0.1）。
+# 与 client_weak.toml 同构（device=null 采集、L1 初始档）；独立成档便于联调/演示直启：
+#   D:/mockinterview/.venv/Scripts/python.exe -m client --config configs/client_loopback.toml
+
+[client]
+session_label = "loopback"
+
+[camera]
+device = "null"          # person.jpg 循环器（无摄像头机的主验收路径）
+width = 320
+height = 240
+fps = 15
+jpeg_quality = 70
+
+[mic]
+device = "null"          # 0.wav 实时重放（模拟麦克流）
+wav = "models/asr_paraformer/0.wav"
+loop = true              # 循环重放 → 周期性句开闭 → 字幕/评分连续可观测
+
+[link]
+url = "ws://127.0.0.1:9000/ws"
+audio_codec = "opus-24k"
+uplink_bucket_mbps = 0.0 # 0 = 不整形（INJECT_WEAK_NET 由执行器 set_profile 动态档）
+
+[ui]
+host = "127.0.0.1"
+port = 8800
+
+# 初始 placement（L1：server c1@15fps 320x240 / asr server paraformer / score server laya）
+[placement]
+epoch = 1
+tier = "L1"
+reason = "EV_PERIODIC"
+origin_ts_ms = 0.0
+
+[placement.assignments.pose]
+side = "server"
+tier = "c1"
+[placement.assignments.pose.params]
+fps = 15
+preset = "320x240"
+
+[placement.assignments.asr]
+side = "server"
+tier = "paraformer-large-int8"
+
+[placement.assignments.score]
+side = "server"
+tier = "laya-322M"
+
+# 控制面 client 半区（D1：决策器在 client 进程）
+[control]
+control_url = "ws://127.0.0.1:9300"
+telemetry_url = "ws://127.0.0.1:9301"
+tick_ms = 100
+eval_period_s = 5.0
+ack_timeout_ms = 2000.0
+cooldown_s = 10.0
+failback_cooldown_s = 30.0
+heartbeat_timeout_s = 3.0
+probe_max_burst_bytes = 1048576  # 回环/千兆路径 burst 展宽（D3 短 burst 保护的装配侧补偿）
+
+[control.thresholds]
+bw_l0_down = 6.5
+bw_l0_up = 8.0
+bw_l1_down = 1.2
+bw_l1_up = 4.0
+bw_l2_down = 0.15
+bw_l2_up = 0.5

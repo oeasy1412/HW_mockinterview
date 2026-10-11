@@ -1,0 +1,536 @@
+"""client 进程全装配（impl-03 装配说明 client 侧清单的落地）。
+
+组件链：采集（CameraWorker/MicWorker/SileroVAD）→ BranchRouter（三引擎本地/远端
+ interchangeable + 切换语义）← DataPlaneLink(:9000)；控制面 = TelemetryClient(:9301)
+ + SignalHub + EventRules + DecisionFSM（决策宿主）+ PlacementExecutor/SafetyValve
+ + ControlLink(:9300)；UI :8800（字幕/骨架/档位徽章/动作横幅/仪表）。
+
+线程/任务布局（单进程回环与双机部署同一份代码）：
+- 主 asyncio loop：TelemetryClient、ControlLink、ProbeSender、BacklogSampler、
+  HostStats、SafetyValve、UIServer、metric 周期发布；
+- FSM 线程：100ms tick；FORCE_TIER/SET_PLACEMENT 命令自 ControlLink.command_q 串行
+  消化（router.apply 最长阻塞 800ms，不得卡心跳）；FSM patch 走 _patch_q 同 tick 应用；
+- 采集线程：CameraWorker / MicWorker（各自内部线程）；pose 泵线程（feed_frame）；
+  音频泵线程（VAD 句门 → feed_audio → 句开闭 → 评分 poll）。
+
+遥测口径：client 本地六信号经 TelemetryClient.local_sink 直喂 SignalHub；server 侧
+信号经 :9301 下行（on_event）回灌同一 hub；BWProber 结果经 :9300 bw_probe 回灌。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import concurrent.futures
+import queue
+import threading
+import zlib
+from dataclasses import dataclass, field
+
+import numpy as np
+
+from common.backends.types import ScoreResult
+from common.codec.keypoints import pack_keypoints
+from common.costmodel.params import load_params
+from common.costmodel.solver import solve_min_cut
+from common.engines.score_engine import RuleBackend
+from common.ratelimit import TokenBucket
+from common.schema.messages import MsgType
+from common.schema.placement import PlacementConfig
+from common.util.clock import MonoClock
+from common.util.config import load_toml, resolve_repo_path
+from common.util.logging import get_logger
+
+from client.backends_local.asr_local import LocalASRBackend
+from client.backends_local.pose_local import LocalPoseBackend
+from client.backends_local.score_local import LocalScoreBackend
+from client.backends_remote.stubs import RemoteASRBackend, RemotePoseBackend, RemoteScoreBackend
+from client.capture.camera import CameraWorker
+from client.capture.mic import MicWorker
+from client.control.control_link import ControlLink
+from client.control.decider import DecisionConfig, DecisionFSM
+from client.control.events import EventRules, Thresholds
+from client.control.executor import ExecutorConfig, PlacementExecutor, SafetyValve
+from client.control.monitor import SignalHub
+from client.control.rule_shell import ASR_CLIENT_TIER, SCORE_CLIENT_TIER
+from client.data.link import DataPlaneLink
+from client.monitor.backend_hooks import MonitoredBackend
+from client.monitor.collectors import BacklogSampler, HostStats
+from client.monitor.probe_sender import ProbeConfig, ProbeSender
+from client.monitor.reporter import TelemetryClient
+from client.router.action_rules import ActionRules
+from client.router.branch_router import BranchRouter
+from client.router.pose_smoothing import CrossfadeBuffer, EmaSmoother
+from client.router.sentence_dispatcher import SentenceDispatcher
+from client.ui.server import KIND_SKELETON, UiEventBus, UIServer
+
+log = get_logger("client.app")
+
+
+@dataclass
+class ClientConfig:
+    session_label: str
+    camera: dict = field(default_factory=dict)
+    mic: dict = field(default_factory=dict)
+    link: dict = field(default_factory=dict)
+    ui: dict = field(default_factory=dict)
+    placement: dict = field(default_factory=dict)
+    control_url: str = "ws://127.0.0.1:9300"
+    telemetry_url: str = "ws://127.0.0.1:9301"
+    probe_max_burst_bytes: int = 131072
+    decision: DecisionConfig = field(default_factory=DecisionConfig)
+
+
+def load_client_config(path: str) -> ClientConfig:
+    """client_loopback.toml / client_weak.toml → ClientConfig（[control] 表 =
+    DecisionConfig/Thresholds 键名直映射 + control_url/telemetry_url/probe 键）。"""
+    raw = load_toml(resolve_repo_path(path))
+    client = raw.get("client", {})
+    control = dict(raw.get("control", {}))
+    thresholds = Thresholds(**control.pop("thresholds", {}))
+    dkw = {k: control[k] for k in DecisionConfig.model_fields
+           if k != "thresholds" and k in control}
+    return ClientConfig(
+        session_label=str(client.get("session_label", "client")),
+        camera=dict(raw.get("camera", {})),
+        mic=dict(raw.get("mic", {})),
+        link=dict(raw.get("link", {})),
+        ui=dict(raw.get("ui", {})),
+        placement=dict(raw.get("placement", {})),
+        control_url=str(control.get("control_url", "ws://127.0.0.1:9300")),
+        telemetry_url=str(control.get("telemetry_url", "ws://127.0.0.1:9301")),
+        probe_max_burst_bytes=int(control.get("probe_max_burst_bytes", 131072)),
+        decision=DecisionConfig(thresholds=thresholds, **dkw),
+    )
+
+
+class _LinkShaper:
+    """INJECT_WEAK_NET 执行体 → DataPlaneLink 令牌桶适配（D7 签名 set_profile/clear）。
+
+    回环链路只落实速率档（弱网注入主方案=令牌桶）；latency/jitter/loss 不支持，
+    计数暴露于 stats（报告 gaps 如实记录）。
+    """
+
+    def __init__(self, link: DataPlaneLink) -> None:
+        self._link = link
+        self.stats = {"unsupported_ignored": 0}
+
+    def set_profile(self, rate_mbps: float | None = None, latency_ms: float = 0.0,
+                    jitter_ms: float = 0.0, loss_pct: float = 0.0, **_: object) -> None:
+        if latency_ms > 0 or jitter_ms > 0 or loss_pct > 0:
+            self.stats["unsupported_ignored"] += 1
+        if rate_mbps is not None and rate_mbps > 0:
+            if self._link.bucket is None:
+                self._link.bucket = TokenBucket(rate_mbps * 1e6)
+            else:
+                self._link.bucket.set_rate(rate_mbps * 1e6)
+        else:
+            self.clear()
+
+    def clear(self) -> None:
+        self._link.bucket = None
+
+
+class ClientApp:
+    """装配根。用法：``asyncio.run(ClientApp(load_client_config(path)).run())``。"""
+
+    def __init__(self, cfg: ClientConfig) -> None:
+        self.cfg = cfg
+        self.clock = MonoClock()
+        dec = cfg.decision
+        label = cfg.session_label
+        self.fsm: DecisionFSM | None = None
+        self._router_cell: list[BranchRouter] = []
+        self._params = load_params()
+        self._initial = PlacementConfig.model_validate(cfg.placement)
+        self._bus = UiEventBus()
+        self._link_state = "down"
+        self._cam_preset = (int(cfg.camera.get("width", 640)),
+                            int(cfg.camera.get("height", 480)),
+                            int(cfg.camera.get("fps", 30)))
+        self._thread_stop = threading.Event()
+        self._threads: list[threading.Thread] = []
+        self._tasks: list[asyncio.Task] = []
+        self._patch_q: queue.Queue[PlacementConfig] = queue.Queue()
+
+        # ---- 监测/遥测（先于决策器：FSM 依赖 hub；placement_provider 延迟绑 fsm）----
+        self.hub = SignalHub(
+            heartbeat_timeout_s=dec.heartbeat_timeout_s,
+            placement_provider=lambda: self.fsm.placement if self.fsm else None,
+            clock=self.clock)
+        self._rules = EventRules(dec.thresholds, tier_provider=self._current_tier)
+        self.telemetry = TelemetryClient(
+            cfg.telemetry_url, "client", session_id=label, clock=self.clock,
+            on_event=self.hub.on_telemetry,    # server 侧信号经 :9301 下行回灌
+            local_sink=self.hub.on_telemetry,  # client 本地信号直喂
+        )
+        self.hub.attach_emitter(self.telemetry.emit)
+
+        # ---- 数据面链路（on_message 延迟绑 router）----
+        uplink_mbps = float(cfg.link.get("uplink_bucket_mbps", 0.0) or 0.0)
+        session_num = zlib.crc32(label.encode("utf-8")) & 0xFFFFFFFF or 1
+        self.link = DataPlaneLink(
+            str(cfg.link.get("url", "ws://127.0.0.1:9000/ws")), session_num,
+            clock=self.clock,
+            bucket=TokenBucket(uplink_mbps * 1e6) if uplink_mbps > 0 else None,
+            audio_codec=str(cfg.link.get("audio_codec", "opus-24k")),
+            applied_epoch_provider=lambda: self.executor.epoch if self.executor else 0,
+            on_message=lambda env: self.router.on_link_message(env) if self.router else None,
+            on_status=self._on_link_status,
+        )
+
+        # ---- 三支路后端（本地预置 c1/zipformer/rubric 并挂计时遥测；其余懒建）----
+        self.pose_remote = RemotePoseBackend("c2", self.link)
+        self.asr_remote = RemoteASRBackend(
+            "paraformer-large-int8", self.link,
+            sid_provider=lambda: self._router_cell[0].on_sentence_open())
+        self.score_remote = RemoteScoreBackend(
+            "laya-322M", self.link,
+            epoch_provider=lambda: self.executor.epoch if self.executor else 0)
+        pose_local = {"c1": MonitoredBackend(LocalPoseBackend("c1"), "pose", "client",
+                                             self.telemetry)}
+        asr_local = {ASR_CLIENT_TIER: MonitoredBackend(
+            LocalASRBackend(ASR_CLIENT_TIER), "asr", "client", self.telemetry)}
+        score_local = {SCORE_CLIENT_TIER: MonitoredBackend(
+            LocalScoreBackend(SCORE_CLIENT_TIER), "score", "client", self.telemetry)}
+
+        # 远端评分提交适配：RemoteScoreBackend future → (ScoreResult, infer_ms)，
+        # SentenceDispatcher 契约要纯 ScoreResult（盖章 dataclasses.replace）→ 解包转发
+        dispatcher = SentenceDispatcher(
+            local=score_local[SCORE_CLIENT_TIER],
+            fallback=RuleBackend(),
+            remote_submit=self._make_remote_submit(),
+            on_result=self._on_score,
+        )
+
+        # ---- BranchRouter ----
+        self.router = BranchRouter(
+            self._initial, clock=self.clock,
+            pose_local=pose_local, pose_remote=self.pose_remote,
+            asr_local=asr_local, asr_remote=self.asr_remote,
+            score_local=score_local, score_remote=self.score_remote,
+            smoother=EmaSmoother(0.35), crossfade=CrossfadeBuffer(300.0, 40.0),
+            action_rules=ActionRules(), dispatcher=dispatcher,
+            sync_sender=self._send_pose_sync,
+            on_subtitle=self._on_subtitle, on_pose=self._on_pose,
+            on_action=self._on_action,
+            on_status=lambda _snap: self._publish_placement(),
+        )
+        self._router_cell.append(self.router)
+        # score 句边界切换的远端提交（impl-02 交接缝：configure_score_remote）
+        self.router.configure_score_remote(self._make_remote_submit())
+
+        # ---- 控制面：决策器（client 进程，D1）+ 执行器 + 安全阀 + 控制链路 ----
+        # patch 出口走队列：FSM._emit_patch 只入队，FSM 线程同 tick 应用 + on_ack
+        # （若在 emit_patch_fn 内同步回调 on_ack，会被其后的 _enter(SWITCHING) 覆盖）
+        self.fsm = DecisionFSM(
+            self.hub, self._rules,
+            solve=lambda snap: solve_min_cut(snap, self._params),
+            emit_patch=self._queue_patch,
+            cfg=dec, emit_event=self.telemetry.emit, clock=self.clock)
+        # FSM 初始态 = 配置初始 placement（epoch 单调基线）
+        self.fsm.placement = self._initial
+        self.fsm.epoch = self._initial.epoch
+
+        self.executor = PlacementExecutor(
+            self.router, self.telemetry,
+            ExecutorConfig(heartbeat_timeout_s=dec.heartbeat_timeout_s),
+            shaper=_LinkShaper(self.link), clock=self.clock)
+        self.executor.adopt(self._initial)
+        # 装配缝说明（impl-03 建议接 hub.snapshot，联调改判）：执行器复检是「命令合法性
+        # 守卫」而非决策重跑；回环上 D3 短 burst 保护使 bw 恒回退 passive 媒体速率
+        # （≈0.05Mbps），喂进 BUDGET 复检会把合法命令误判 violates_BUDGET/ARBIT →
+        # nack 风暴。保留内建开放快照（bw=99），决策器仍用真实 hub 快照求解。
+        # self.executor._snapshot_stub = self.hub.snapshot
+        self.executor._restrictions = self._rules.restrictions
+        self.valve = SafetyValve(self.executor, timeout_s=dec.heartbeat_timeout_s,
+                                 clock=self.clock)
+
+        self.clink = ControlLink(cfg.control_url, label, fsm=self.fsm, hub=self.hub,
+                                 valve=self.valve, executor=self.executor,
+                                 clock=self.clock)
+
+        # ---- 监测器其余件 ----
+        # burst 上限可配：回环/千兆路径 16-128KB 在 <5ms 内到齐，被 BWProber 的 D3
+        # 短 burst 保护丢弃 → 永测不到 bw。加大上限后 burst 经链路 drain（≤8 帧/wake）
+        # 自然展宽到 >5ms，测得的是 drain/桶受限的真实吞吐下界。
+        self.probe = ProbeSender(self.link, self.telemetry,
+                                 ProbeConfig(max_burst_bytes=cfg.probe_max_burst_bytes))
+        self.sampler = BacklogSampler(self.link.queue_depth, self.telemetry, side="client")
+        self.hoststats = HostStats(self.telemetry, period_s=2.0)
+
+        # ---- 采集 ----
+        self.camera = CameraWorker(cfg.camera, self.clock)
+        self.mic = MicWorker(cfg.mic, self.clock)
+
+    def _current_tier(self) -> str:
+        if self.fsm is None or self.fsm.placement.tier is None:
+            return "L0"
+        return self.fsm.placement.tier
+
+    # ------------------------------------------------------------------ FSM 线程
+
+    def _fsm_main(self) -> None:
+        tick = self.cfg.decision.tick_ms / 1000.0
+        while not self._thread_stop.is_set():
+            self._drain_commands()   # FORCE/SET → on_command（内部再入 patch 队列）
+            self._drain_patches()
+            try:
+                self.fsm.step()      # 周期/事件评估 → _emit_patch 只入队
+            except Exception:  # noqa: BLE001
+                log.exception("fsm step failed")
+            self._drain_patches()    # 同 tick 应用 + on_ack（SWITCHING→COOLDOWN）
+            self._thread_stop.wait(tick)
+
+    def _queue_patch(self, cfg: PlacementConfig) -> None:
+        """FSM emit_patch_fn：只入队（应用在 FSM 线程 _drain_patches 内串行完成）。"""
+        self._patch_q.put(cfg)
+
+    def _drain_patches(self) -> None:
+        while True:
+            try:
+                cfg = self._patch_q.get_nowait()
+            except queue.Empty:
+                return
+            try:
+                self._apply_patch(cfg)
+            except Exception:  # noqa: BLE001
+                log.exception("patch apply failed (epoch=%s)", cfg.epoch)
+
+    def _drain_commands(self) -> None:
+        while True:
+            try:
+                msg, fut = self.clink.command_q.get_nowait()
+            except queue.Empty:
+                return
+            try:
+                r = self.fsm.on_command(msg["cmd"], msg["payload"])
+                ok = bool(r.get("ok"))
+                fut.set_result({"resp": "ack" if ok else "nack",
+                                "epoch": r.get("epoch", self.fsm.epoch),
+                                "payload": {k: v for k, v in r.items() if k != "ok"}})
+            except Exception as e:  # noqa: BLE001
+                fut.set_result({"resp": "nack", "payload": {"err": f"{type(e).__name__}: {e}"}})
+
+    # ------------------------------------------------------------------ 泵线程
+
+    def _pose_main(self) -> None:
+        while not self._thread_stop.is_set():
+            try:
+                f = self.camera.read_latest()
+                if f is not None:
+                    self.router.feed_frame(f)
+            except Exception:  # noqa: BLE001
+                log.exception("pose feed failed")
+            self._thread_stop.wait(1.0 / 30.0)
+
+    def _audio_main(self) -> None:
+        from client.capture.vad import SentenceGate, SileroVAD
+        try:
+            gate = SentenceGate(SileroVAD())
+        except Exception:  # noqa: BLE001 - 无 torch 路径：能量阈值确定性兜底
+            log.warning("SileroVAD unavailable; falling back to RMS energy gate")
+            gate = SentenceGate(None)
+        vad_state = "silence"
+        while not self._thread_stop.is_set():
+            chunk = self.mic.read()
+            if chunk is None:
+                self._thread_stop.wait(0.005)
+                continue
+            ev = gate.feed(chunk)
+            if ev is not None and ev.kind == "open":
+                vad_state = "speech"
+                self.router.on_sentence_open()
+            self.router.feed_audio(chunk, vad_state)
+            if ev is not None and ev.kind == "close":
+                vad_state = "silence"
+                self.router.on_sentence_close()
+            self.router.poll_score(0)
+
+    # ------------------------------------------------------------------ 主 run
+
+    async def run(self) -> None:
+        stop = asyncio.Event()
+        self.link.start()
+        self.camera.start()
+        self.mic.start()
+        for target, name in ((self._fsm_main, "fsm"), (self._pose_main, "pose-pump"),
+                             (self._audio_main, "audio-pump")):
+            t = threading.Thread(target=target, name=name, daemon=True)
+            t.start()
+            self._threads.append(t)
+
+        self.valve.start()
+        self._tasks = [
+            asyncio.create_task(self.telemetry.run(), name="telemetry"),
+            asyncio.create_task(self.clink.run(), name="control-link"),
+            asyncio.create_task(self.probe.run(), name="probe"),
+            asyncio.create_task(self.sampler.run(), name="backlog"),
+            asyncio.create_task(self.hoststats.run(), name="hoststats"),
+            asyncio.create_task(self._metric_ticker(), name="metrics"),
+        ]
+        ui = UIServer(self._bus, host=str(self.cfg.ui.get("host", "127.0.0.1")),
+                      port=int(self.cfg.ui.get("port", 8800)))
+        await ui.serve()
+        log.info("client up: ui=http://127.0.0.1:%d/ link=%s control=%s telemetry=%s "
+                 "initial=%s epoch=%s", ui.port, self.cfg.link.get("url"),
+                 self.cfg.control_url, self.cfg.telemetry_url,
+                 self._initial.tier, self._initial.epoch)
+        self._publish_placement()
+        self._publish_status()
+        try:
+            await stop.wait()
+        finally:
+            self._shutdown(ui)
+
+    async def _metric_ticker(self) -> None:
+        while True:
+            await asyncio.sleep(1.0)
+            # 探测自适应回灌：hub 的 bw 估计 → ProbeSender 突发尺寸（D3 自适应闭环）
+            bw = self.hub.bw_effective()
+            if bw is not None:
+                self.probe.bw_est_mbps = bw
+            rtf, _p95 = self.hub.rtf()
+            laya_ms, _over, _under = self.hub.laya()
+            fps = self.hub.fps()
+            self._bus.publish({"type": "metric",
+                               "pose_fps": round(fps, 2) if fps is not None else None,
+                               "asr_rtf": round(rtf, 3) if rtf is not None else None,
+                               "score_infer_ms": round(laya_ms, 1) if laya_ms is not None else None})
+            self._publish_placement()  # 迟连接的页面也能拿到当前档位（幂等小事件）
+
+    def _shutdown(self, ui: UIServer) -> None:
+        log.info("client shutting down")
+        self._thread_stop.set()
+        for t in self._tasks:
+            t.cancel()
+        self.camera.stop()
+        self.mic.stop()
+        for t in self._threads:
+            t.join(timeout=2.0)
+        self.link.close()
+
+    # ------------------------------------------------------------------ 执行器包装
+
+    def _make_remote_submit(self):
+        """RemoteScoreBackend.submit 适配：future 结果 (ScoreResult, infer_ms) →
+        解包为纯 ScoreResult（SentenceDispatcher 盖章契约）。"""
+        def submit(sentence_id: int, text: str, rubric_id: str):
+            inner = self.score_remote.submit(sentence_id, text, rubric_id)
+            out: concurrent.futures.Future = concurrent.futures.Future()
+
+            def _unpack(f: concurrent.futures.Future) -> None:
+                try:
+                    result, _infer_ms = f.result()
+                    out.set_result(result)
+                except Exception as e:  # noqa: BLE001
+                    out.set_exception(e)
+
+            inner.add_done_callback(_unpack)
+            return out
+
+        return submit
+
+    def _apply_patch(self, cfg: PlacementConfig) -> None:
+        """FSM patch → 执行器（epoch 守卫/C1-C6 复检/router.apply/ACK 计时）
+        → fsm.on_ack → placement 公告（:9300 → server applier）→ 相机预设联动。"""
+        msg = {"epoch": cfg.epoch,
+               "patch": {b: a.model_dump() for b, a in cfg.assignments.items()},
+               "reason": getattr(cfg.reason, "value", cfg.reason),
+               "origin_ts_ms": cfg.origin_ts_ms}
+        raw = self.executor.on_set_placement(msg)
+        # 信封适配：执行器回 {resp, epoch, payload:{ok, applied_ms, detail, err}}，
+        # DecisionFSM.on_ack 消费扁平 {epoch, ok, applied_ms, detail, error}
+        payload = raw.get("payload", {}) or {}
+        ack = {"epoch": raw.get("epoch", -1),
+               "ok": bool(payload.get("ok", raw.get("resp") == "ack")),
+               "applied_ms": payload.get("applied_ms"),
+               "detail": payload.get("detail", {}),
+               "error": payload.get("err")}
+        self.fsm.on_ack(ack)
+        log.info("patch epoch=%s ok=%s err=%s applied_ms=%s detail=%s",
+                 cfg.epoch, ack["ok"], ack["error"], ack["applied_ms"], ack["detail"])
+        if ack["ok"] and self.executor.placement is not None:
+            self.clink.send_placement(self.executor.placement.model_dump(mode="json"))
+            self._apply_camera_preset()
+
+    def _apply_camera_preset(self) -> None:
+        p = self.executor.placement
+        if p is None:
+            return
+        params = p.assignments["pose"].params or {}
+        w, h, f = self._cam_preset
+        preset = params.get("preset")
+        if preset:
+            try:
+                pw, ph = str(preset).lower().split("x")
+                w, h = int(pw), int(ph)
+            except ValueError:
+                pass
+        if params.get("fps"):
+            f = int(params["fps"])
+        if (w, h, f) != self._cam_preset:
+            self._cam_preset = (w, h, f)
+            self.camera.apply_preset(w, h, f)
+            log.info("camera preset -> %dx%d@%d", w, h, f)
+
+    # ------------------------------------------------------------------ 回调
+
+    def _send_pose_sync(self, to: str, epoch: int, alpha: float) -> None:
+        smoother = self.router.smoother
+        state = getattr(smoother, "state", None)
+        if state is None:
+            return
+        self.link.send(MsgType.POSE_SYNC, ref=0,
+                       meta={"to": to, "epoch": int(epoch), "alpha": float(alpha)},
+                       payload=np.ascontiguousarray(state, dtype="<f4").tobytes())
+
+    def _on_subtitle(self, sid: int, text: str | None, final: bool, ts_ms: float) -> None:
+        self._bus.publish({"type": "subtitle", "sentence_id": sid, "text": text,
+                           "final": final, "ts_ms": ts_ms})
+
+    def _on_pose(self, kp, side: str) -> None:
+        self._bus.publish_binary(KIND_SKELETON,
+                                 np.ascontiguousarray(kp.pts, dtype="<f4").tobytes())
+        # L2 语义：本地姿态档关键点上行（c0 本地渲染不上行；对账/遥测消费）
+        try:
+            asg = self.router.placement.assignments["pose"]
+            if asg.side == "client" and asg.tier != "c0":
+                be = self.router.pose_local.get(asg.tier)
+                self.link.send(MsgType.POSE_KPTS_UP, ref=kp.frame_seq,
+                               meta={"src": "local", "tier": asg.tier,
+                                     "infer_ms": round(float(getattr(be, "last_infer_ms", 0.0)), 3),
+                                     "det": True},
+                               payload=pack_keypoints(kp.ts_ms, kp.frame_seq, kp.pts))
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _on_action(self, code: str, text: str, ts_ms: float) -> None:
+        self._bus.publish({"type": "action", "code": code, "text": text, "ts_ms": ts_ms})
+
+    def _on_score(self, result: ScoreResult, ts_ms: float = 0.0) -> None:
+        # 本地/远端评分统一出口（dispatcher.on_result 与 router.on_score 同一函数，
+        # 远端成功路径只经 poll→router.on_score，本地/兜底路径经 dispatcher._emit）
+        self._bus.publish({"type": "metric", "score": {
+            "sentence_id": result.sentence_id, "choice": list(result.choice),
+            "score": dict(result.score), "off_topic": bool(result.off_topic),
+            "confidence": float(result.confidence), "engine": result.engine}})
+        log.info("score sid=%s engine=%s choice=%s score=%s",
+                 result.sentence_id, result.engine, result.choice, result.score)
+
+    def _on_link_status(self, state: str, detail: str) -> None:
+        self._link_state = state
+        self._publish_status()
+
+    def _publish_status(self) -> None:
+        self._bus.publish({"type": "status", "server": self._link_state, "link": "ok"})
+
+    def _publish_placement(self) -> None:
+        p = self.executor.placement if self.executor else None
+        if p is None:
+            return
+        self._bus.publish({
+            "type": "placement", "tier": p.tier, "epoch": p.epoch,
+            "reason": getattr(p.reason, "value", p.reason),
+            "branches": {b: {"backend": "local" if a.side == "client" else "remote",
+                             "tier": a.tier}
+                         for b, a in p.assignments.items()}})
