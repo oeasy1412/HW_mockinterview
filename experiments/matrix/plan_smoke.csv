@@ -1,0 +1,4 @@
+cell_id,tier,bw_profile,client_device,duration_s,repeats
+L3-inf-weak,manual_L3,net_open,weak,60,1
+L0-inf-weak,manual_L0,net_open,weak,60,1
+OPT-inf-weak,static_opt,net_open,weak,60,1
