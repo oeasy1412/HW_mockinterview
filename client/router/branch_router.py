@@ -18,7 +18,9 @@ import numpy as np
 from pydantic import BaseModel
 
 from common.backends.types import AudioChunk, Frame, Keypoints, ScoreResult, Transcription
-from common.schema.placement import PlacementConfig, l3_failback_placement
+from common.schema.placement import (
+    PlacementConfig, l3_failback_placement, valve_epoch,
+)
 from common.util.clock import MonoClock
 from common.util.logging import get_logger
 
@@ -26,7 +28,6 @@ from client.router.subtitle_anchor import SubtitleAnchor
 
 log = get_logger("dataplane.router")
 
-FAIL_L3_BIT = 0x8000_0000
 CROSSFADE_WINDOW_MS = 300
 CROSSFADE_EXTEND_MS = 150
 CROSSFADE_HARD_CAP_MS = 800
@@ -315,9 +316,9 @@ class BranchRouter:
     # ------------------------------------------------------------------ fail_l3
 
     def fail_l3(self, origin_ts_ms: float | None = None) -> PlacementAck:
-        """安全阀：内置 L3 全本地。epoch'=0x8000_0000|(epoch+1)。"""
+        """安全阀：内置 L3 全本地。epoch'=valve_epoch(epoch)（schema 单点公式）。"""
         with self._lock:
-            epoch = FAIL_L3_BIT | (self._epoch + 1)
+            epoch = valve_epoch(self._epoch)
             cfg = l3_failback_placement(
                 epoch,
                 origin_ts_ms=origin_ts_ms if origin_ts_ms is not None else self.clock.wall_ms(),

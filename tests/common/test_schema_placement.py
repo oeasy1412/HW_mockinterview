@@ -7,12 +7,14 @@ from pydantic import ValidationError
 
 from common.schema import (
     Assignment,
+    EPOCH_VALVE_BIT,
     EpochRegression,
     PlacementConfig,
     PlacementPatch,
     check_epoch_monotonic,
     l3_failback_placement,
     merge_epoch,
+    valve_epoch,
 )
 
 
@@ -110,6 +112,20 @@ def test_merge_epoch() -> None:
     # 高位命名空间：自切 L3 后从 0x8000_0001 继续
     hi = 0x8000_0000 | (5 + 1)
     assert merge_epoch(5, hi) == hi
+
+
+def test_valve_epoch_formula_and_high_band_never_returns_low() -> None:
+    """P0-A：高位命名空间公式唯一属主 + 一旦进高段不再回低位。"""
+    assert EPOCH_VALVE_BIT == 0x8000_0000
+    assert valve_epoch(0) == 0x8000_0001
+    assert valve_epoch(42) == 0x8000_0000 | 43
+    assert valve_epoch(0x8000_0005) == 0x8000_0006  # 高段内继续 +1
+    # merge 保高：阀后低位 hello/server 已知 epoch 不得把状态拉回去
+    hi = valve_epoch(5)
+    assert merge_epoch(5, hi) == hi
+    # 低位常规 epoch 被单调校验拒绝
+    with pytest.raises(EpochRegression):
+        check_epoch_monotonic(hi, 6)
 
 
 def test_patch_merged_onto() -> None:

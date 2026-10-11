@@ -23,7 +23,6 @@ from .rule_shell import apply as shell_apply
 from .rule_shell import tier_assignments, tier_by_band
 
 STATES = ("STABLE", "EVALUATING", "SWITCHING", "COOLDOWN", "FAILBACK")
-ARM_NS = 0x8000_0000  # 执行器强制命名空间
 
 
 class DecisionConfig(BaseModel):

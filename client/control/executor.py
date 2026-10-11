@@ -14,9 +14,7 @@ from typing import Any, Callable
 from pydantic import BaseModel
 
 from common.ratelimit import WeakNetShaper  # noqa: F401  (仅类型引用；实例由装配方注入)
-from common.schema.placement import (
-    PlacementConfig, check_epoch_monotonic, merge_epoch,
-)
+from common.schema.placement import PlacementConfig, check_epoch_monotonic
 from common.telemetry import wire_kind
 from common.util.clock import MonoClock
 from client.control.rule_shell import validate_only
@@ -41,8 +39,11 @@ class PlacementExecutor:
         self.epoch: int = 0
         self.placement: PlacementConfig | None = None
         self._last_ack: dict | None = None
-        self._offset_ms: float | None = None  # server_mono → client_mono（§6.2）
+        self._offset_ms: float | None = None  # server 钟 − client 钟（健康度，F1）
         self._ttl_task: asyncio.Task | None = None
+        # 安全阀生效后回调（F2：FSM epoch/placement 同步的唯一接线点；app 装配
+        # on_valve_applied=fsm.on_valve_applied；None=未装配，行为同旧版脱同步）
+        self.on_valve_applied: Callable[[PlacementConfig], None] | None = None
         self.hello_provider = hello_provider or (lambda: {})
 
     # ---- epoch/placement 初始化（首连 hello 采纳） ----
@@ -51,8 +52,10 @@ class PlacementExecutor:
         self.epoch = placement.epoch
         self.placement = placement
 
-    def set_offset(self, server_mono_ms: float, client_mono_ms: float) -> None:
-        self._offset_ms = client_mono_ms - server_mono_ms
+    def set_offset(self, offset_ms: float) -> None:
+        """钟差健康度：offset = server 单调钟 − client 单调钟（中位样本，含单向
+        上行传输偏差）；仅作观测/对账口径，不参与 applied_ms 计算（F1）。"""
+        self._offset_ms = float(offset_ms)
 
     # ---- SET_PLACEMENT 入口（§6.1 六步） ----
 
@@ -84,21 +87,31 @@ class PlacementExecutor:
             return self._ack(msg, ok=False, err=f"violates_{violation}")
         # 3) epoch 采纳
         self.epoch = epoch
-        # 4) router.apply（阻塞至三支路原语完成）
+        # 4) router.apply（阻塞至三支路原语完成）；placement 真相 = router 生效态
+        # （02-client P0-2：回滚/失败时 router 保留旧档，executor 不得抢记未生效 merged）
         ack = self._router.apply(merged)
-        self.placement = merged
-        # 5) applied_ms = max(各支路) − 钟差（<0 → None + clock:unsynced）
+        if getattr(ack, "ok", True):
+            self.placement = merged
+        else:
+            self.placement = self._router.placement
+            detail_fb = dict(getattr(ack, "detail", {}) or {})
+            eff = self._router.placement
+            detail_fb["effective_epoch"] = int(eff.epoch)
+            detail_fb["effective_tier"] = eff.tier
+            ack.detail = detail_fb
+        # 5) applied_ms = done − origin 同钟基直减（F1：生产所有 patch 的 origin_ts_ms
+        # 均为 client mono（decider._mk_placement），offset 不掺入计算，仅作健康度）
         applied: float | None = None
         vals = [float(v) for v in (getattr(ack, "applied_ms", {}) or {}).values()
                 if v is not None]
-        if vals and self._offset_ms is not None:
-            done_client_mono = self._clock.now_ms()  # apply 已返回=完成时刻
-            applied = done_client_mono - (origin_ts_ms + self._offset_ms)
-        if applied is not None and applied < 0:
-            applied = None
+        if vals:
+            applied = self._clock.now_ms() - origin_ts_ms  # apply 已返回=完成时刻
         detail = dict(getattr(ack, "detail", {}) or {})
-        if applied is None:
-            detail["clock"] = "unsynced"
+        if applied is not None and applied < 0:
+            applied = None  # 仅异常输入（origin 在未来）可为负 → 不发布
+            detail["clock"] = "future_origin"
+        elif self._offset_ms is None:
+            detail["clock"] = "unsynced"  # 信息性标记（不 gate applied）
         # 6) ack 信封 + 遥测
         out = self._ack(msg, ok=bool(getattr(ack, "ok", True)), applied_ms=applied,
                         extra={"detail": detail})
@@ -183,21 +196,30 @@ class PlacementExecutor:
     # ---- 安全阀触发动作（§5；不需要网络，不经决策器） ----
 
     def trip_safety_valve(self) -> dict:
-        valve_epoch = 0x8000_0000 | (self.epoch + 1)
-        from common.schema.placement import l3_failback_placement
-        cfg = l3_failback_placement(epoch=valve_epoch, origin_ts_ms=self._clock.now_ms(),
-                                    pose_tier="c0")
-        ack = self._router.fail_l3()  # 等价 router.apply(L3)：300ms 淡入/字幕锚定/句边界
-        self.epoch = valve_epoch
+        """F3/F4：生效真相 = router.fail_l3 的返回与 router.placement（executor 不再
+        自算 epoch/cfg 双源）；ok 随 ack 真值，失败补 exec.fail 遥测；ok 时经
+        on_valve_applied 把 epoch/placement 同步给 FSM（P0-A 接线点）。"""
+        ack = self._router.fail_l3(origin_ts_ms=self._clock.now_ms())
+        cfg = self._router.placement
+        self.epoch = cfg.epoch
         self.placement = cfg
-        vals = [float(v) for v in (getattr(ack, "applied_ms", {}) or {}).values()]
+        vals = [float(v) for v in (getattr(ack, "applied_ms", {}) or {}).values()
+                if v is not None]
         applied = max(vals) if vals else None
+        ok = bool(getattr(ack, "ok", True))
+        detail = dict(getattr(ack, "detail", {}) or {})
         self._tel.emit("placement.changed", {
-            "ok": True, "epoch": valve_epoch, "reason": "EV_SVR_DEAD",
-            "applied_ms": applied})
-        out = {"resp": "ack", "epoch": valve_epoch, "payload": {
-            "ok": True, "applied_ms": applied, "reason": "EV_SVR_DEAD"}}
-        self._last_ack = out
+            "ok": ok, "epoch": cfg.epoch, "reason": "EV_SVR_DEAD",
+            "applied_ms": applied, "detail": detail})
+        if not ok:
+            self._tel.emit("exec.fail", {"epoch": cfg.epoch, "reason": "EV_SVR_DEAD",
+                                         "detail": detail})
+        out = {"resp": "ack" if ok else "nack", "epoch": cfg.epoch, "payload": {
+            "ok": ok, "applied_ms": applied, "reason": "EV_SVR_DEAD", "detail": detail}}
+        if ok:
+            self._last_ack = out
+            if self.on_valve_applied is not None:
+                self.on_valve_applied(cfg)
         return out
 
 

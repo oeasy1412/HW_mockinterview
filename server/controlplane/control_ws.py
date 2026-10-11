@@ -177,8 +177,9 @@ class ControlWS:
                 self._hub.inject(make_event("server", "net.rtt_ms",
                                             {"rtt_ctrl_ms": round(rtt, 3), "rtt_data_ms": None},
                                             clock=self._clock))
-        elif t == "ping":  # client 发起的对 server 活性探测 → 回显
-            await conn.send({"t": "pong", "seq": msg.get("seq"), "ts": msg.get("ts")})
+        elif t == "ping":  # client 发起的对 server 活性探测 → pong 携 server 单调钟
+            # （F1/P0-B：client 以 server_ts − client_send_ts 采钟差；回显 client ts 已废）
+            await conn.send({"t": "pong", "seq": msg.get("seq"), "ts": self._clock.now_ms()})
         elif t == "state":
             self._latest_state = msg.get("payload") or {}
             self._known_epoch = max(self._known_epoch, int(self._latest_state.get("epoch", 0)))

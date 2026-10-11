@@ -237,6 +237,10 @@ class ClientApp:
             ExecutorConfig(heartbeat_timeout_s=dec.heartbeat_timeout_s),
             shaper=_LinkShaper(self.link), clock=self.clock)
         self.executor.adopt(self._initial)
+        # P0-A（F2）：安全阀生效 → FSM epoch/placement 同步（钩子 decider.on_valve_applied
+        # 已有单测；此处是生产唯一接线点）。回调在 asyncio loop 线程写 fsm.epoch/placement
+        # ——单属性赋值 GIL 原子，风险级别与既有 lambda provider 相同（B2-06 线程矩阵登记）
+        self.executor.on_valve_applied = self.fsm.on_valve_applied
         # 装配缝说明（impl-03 建议接 hub.snapshot，联调改判）：执行器复检是「命令合法性
         # 守卫」而非决策重跑；回环上 D3 短 burst 保护使 bw 恒回退 passive 媒体速率
         # （≈0.05Mbps），喂进 BUDGET 复检会把合法命令误判 violates_BUDGET/ARBIT →

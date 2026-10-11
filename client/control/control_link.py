@@ -2,8 +2,9 @@
 
 职责（装配说明遗留缝 #1 的逐条实现）：
 - 连接 :9300、(重)连即发 hello{session_id, epoch, tier, reason}；hello_ack → fsm.on_hello_ack；
-- 1s ping 循环（本端发起）：pong → hub.on_pong(rtt) + valve.on_ping + executor 钟差
-  （client−server 单调 ms，8 样本中位数 → set_offset）；上轮 ping 未应答 → hub.on_ping_miss；
+- 1s ping 循环（本端发起）：pong（携带 server 单调钟 ts）→ hub.on_pong(rtt) +
+  valve.on_ping + executor 钟差（offset = server − client 单调 ms，8 样本中位数 →
+  set_offset，健康度口径）；上轮 ping 未应答 → hub.on_ping_miss；
 - server 侧 ping（对端活性探测）原样回显 pong；server ping_loop 附带 bw_probe 快照 →
   hub.on_probe（net.bw_probe 经 :9300 中继回灌，装配说明指定通道）；
 - 收 {cmd,...}：INJECT_WEAK_NET 在 loop 线程执行（ttl 定时器需要 loop）；
@@ -62,7 +63,7 @@ class ControlLink:
         self._seq = 0
         self._pending_ping: tuple[int, float] | None = None
         self._linked_once = False
-        self._offset_samples: deque[tuple[float, float]] = deque(maxlen=OFFSET_SAMPLES)
+        self._offset_samples: deque[float] = deque(maxlen=OFFSET_SAMPLES)
         self._last_state_blob: str | None = None
 
     # ------------------------------------------------------------------ 生命周期
@@ -116,8 +117,12 @@ class ControlLink:
 
     def _hello(self) -> dict:
         reason = getattr(self._fsm.reason, "value", None) or self._fsm.reason or "EV_PERIODIC"
+        # F5：hello epoch 出口统一为 executor 已生效真相（安全阀高段重连不降级）；
+        # executor 未装配时回退 fsm 视图
+        ex = self._executor
+        epoch = ex.epoch if ex is not None else self._fsm.epoch
         return {"t": "hello", "session_id": self._session_id,
-                "epoch": int(self._fsm.epoch),
+                "epoch": int(epoch),
                 "tier": self._fsm.placement.tier,
                 "reason": reason}
 
@@ -132,25 +137,26 @@ class ControlLink:
             await self._send(ws, {"t": "ping", "seq": self._seq, "ts": ts})
 
     def _on_pong(self, msg: dict) -> None:
-        seq, ts = int(msg.get("seq", -1)), float(msg.get("ts", 0.0))
+        seq = int(msg.get("seq", -1))
         pending = self._pending_ping
         now = self._clock.now_ms()
         if pending is None or seq != pending[0]:
             return
         self._pending_ping = None
-        rtt = now - ts
+        rtt = now - pending[1]  # RTT 用本端发收差（server ts 已换钟，不再参与）
+        server_ts = float(msg.get("ts", 0.0))
         first_after_reconnect = not self._linked_once
         self._linked_once = True
         self._hub.on_pong(rtt)
         self._valve.on_ping()
         if first_after_reconnect:
             self._valve.on_link_up()  # 重连 + 首个 pong 往返成功 → re-arm（§5）
-        # 钟差样本（client − server 单调 ms）；8 样本中位数喂 executor（applied_ms 口径）
-        self._offset_samples.append((ts, now))
+        # 钟差样本 = server_ts − client 发送时刻（server 单调 − client 单调，含单向
+        # 上行偏差）；8 样本取中位喂 executor（健康度口径，F1：applied_ms 不再用钟差）
+        self._offset_samples.append(server_ts - pending[1])
         if self._executor is not None and len(self._offset_samples) >= 3:
-            pairs = sorted(self._offset_samples, key=lambda p: p[1] - p[0])
-            mid = pairs[len(pairs) // 2]
-            self._executor.set_offset(mid[0], mid[1])
+            mid = sorted(self._offset_samples)[len(self._offset_samples) // 2]
+            self._executor.set_offset(mid)
 
     # ------------------------------------------------------------------ 收包
 

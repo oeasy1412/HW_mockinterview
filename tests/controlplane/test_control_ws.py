@@ -71,7 +71,9 @@ async def test_client_hello_ping_pong_cycle() -> None:
         # client 也可主动 ping server → 回显 pong
         await ws.send(json.dumps({"t": "ping", "seq": 77, "ts": 42.0}))
         pong = json.loads(await asyncio.wait_for(ws.recv(), 2))
-        assert pong == {"t": "pong", "seq": 77, "ts": 42.0}
+        # §6 登记（P0-B）：回显语义已废——pong 携 server 单调钟（注入 _Clock 值）
+        assert pong["t"] == "pong" and pong["seq"] == 77
+        assert pong["ts"] == pytest.approx(10_000.0)
     await asyncio.sleep(0.1)
     assert not ctrl.client_connected
     pinger.cancel()

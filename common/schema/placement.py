@@ -138,11 +138,22 @@ def check_epoch_monotonic(current: int, incoming: int) -> None:
 
 
 def merge_epoch(a: int, b: int) -> int:
-    """max(a, b)。执行器自切 L3 采用高位命名空间 epoch'=0x8000_0000|(epoch+1)
-    （01/02/03 三计划约定，PlanControl/PlanDataPlane 共用）；重连后双方以此对齐并从 max
+    """max(a, b)。执行器自切 L3 的 epoch'=valve_epoch(epoch)（高位命名空间，01/02/03
+    三计划约定，PlanControl/PlanDataPlane 共用）；重连后双方以此对齐并从 max
     继续单调递增。后果：一旦进入过高段，常规 epoch 也必须位于高段继续递增，
     禁止再发低位 epoch（会被单调校验拒绝）。"""
     return max(a, b)
+
+
+EPOCH_VALVE_BIT = 0x8000_0000  # 安全阀高位命名空间（D6 公式唯一属主）
+
+
+def valve_epoch(current: int) -> int:
+    """安全阀自切 L3 的唯一 epoch 公式：0x8000_0000|(current+1)。
+
+    执行器/router 各自持有 epoch 时禁止再各自手算（02-client P0-1：双源曾致 FSM 脱
+    同步）；高位命名空间一旦进入，merge_epoch 取 max 保证不回低位。"""
+    return EPOCH_VALVE_BIT | (current + 1)
 
 
 def l3_failback_placement(
