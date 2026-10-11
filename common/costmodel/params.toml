@@ -1,0 +1,54 @@
+# 成本模型种子参数（入库；变更走 PR + source_run_id 溯源）
+
+[meta]
+schema_ver = 1
+source_run_id = "smoke-20261011-seed"      # experiments/index.csv 可追溯；占位值待 Part B profiling 回填
+updated = "2026-10-11"
+notes = "种子参数：pose c1/laya/asr-rtf 为 8845HS 实测；强PC 侧与采集/编码耗时为占位，待 profiling"
+
+[pose]   # 单元 frame：一条支路恰好一个 movable 节点（模型校验强制）
+unit = "frame"
+[pose.nodes.capture]                       # 采集+JPEG 编码（摄像头在弱PC，强制本地）
+L_ms = 8.0                                 # 占位，待 profiling（JPEG 编码耗时实测缺失）
+R_ms = 0.0
+forced_local = true
+[pose.nodes.infer]                         # 姿态推理（+关键点封装并入）
+L_ms = 23.8                                # c1 @8845HS 实测（smoke/pose）
+R_ms = 15.0                                # 强PC 占位，待 profiling
+movable = true
+[pose.nodes.render]                        # 渲染/记录固定客户端
+L_ms = 0.0
+forced_local = true
+[pose.edges.capture-infer]                 # 键格式 "u-v"
+bytes = 46694                              # 640×480 q70 JPEG ≈45.6KB 实测锚点
+[pose.edges.infer-render]
+bytes = 528                                # 33×4×float32 关键点
+
+[asr]
+unit = "audio_second"
+[asr.nodes.capture]                        # 麦克风+Opus 编码，强制本地
+L_ms = 5.0                                 # 占位，待 profiling
+forced_local = true
+[asr.nodes.decode]
+L_ms = 40.0                                # zipformer RTF 0.040 实测（smoke/asr）——C1 耦合：client 档必为 zipformer
+R_ms = 50.0                                # paraformer 强PC RTF≈0.05 定稿锚点——server 档必为 paraformer
+movable = true
+[asr.nodes.caption]
+L_ms = 0.0
+forced_local = true
+[asr.edges.capture-decode]
+bytes = 3000                               # Opus 24kbps → 3000 B/s（audio_second 单元）
+[asr.edges.decode-caption]
+bytes = 500                                # partial 文本，估 2–8kbps，待 profiling
+
+[score]
+unit = "sentence"
+[score.nodes.forward]
+L_ms = 167.9                               # laya 单题 @8845HS CPU 实测（smoke/laya）
+R_ms = 150.0                               # 同款强PC 占位，待 profiling（两端常驻，切换零加载）
+movable = true
+[score.nodes.panel]
+L_ms = 0.0
+forced_local = true
+[score.edges.forward-panel]
+bytes = 200                                # 结构化结果 <200B

@@ -1,0 +1,19 @@
+# 开发机 freeze 占位（wave1 安装范围 = base.txt + pytest/pytest-asyncio + opencv-contrib + av；torch/mediapipe/sherpa/laya 系 wave2 装机后重出两机终版）
+annotated-types==0.8.0
+av==18.1.0
+colorama==0.4.6
+iniconfig==2.3.1
+networkx==3.6.1
+numpy==1.26.4
+opencv-contrib-python==4.11.0.86
+packaging==26.3
+pluggy==1.6.0
+psutil==7.2.2
+pydantic==2.14.0
+pydantic_core==2.50.0
+Pygments==2.21.0
+pytest==9.1.1
+pytest-asyncio==1.4.0
+typing-inspection==0.4.4
+typing_extensions==4.16.0
+websockets==17.2

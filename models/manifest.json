@@ -1,0 +1,118 @@
+{
+  "asr_paraformer/decoder.int8.onnx": {
+    "bytes": 71664561,
+    "sha256": "f3cca9f77bb9d93c8fcbfb63ae617b6b1ee96818df3aa3b151c40658fe38594f"
+  },
+  "asr_paraformer/encoder.int8.onnx": {
+    "bytes": 165462184,
+    "sha256": "81a70226a8934e6ed92aa1d4fc486b428b5398e2f2619ed4897b7294cab90e9a"
+  },
+  "asr_paraformer/tokens.txt": {
+    "bytes": 75756,
+    "sha256": "59aba8873a2ed1e122c25fee421e25f283b63290efbde85c1f01a853d83cb6e6"
+  },
+  "asr_zipformer14m/decoder-epoch-99-avg-1.int8.onnx": {
+    "bytes": 1888682,
+    "sha256": "22f123bb8cba9b38974b3df18a3f45e7081f4985ebb2e075d9f21f618c468bbf"
+  },
+  "asr_zipformer14m/encoder-epoch-99-avg-1.int8.onnx": {
+    "bytes": 21621684,
+    "sha256": "1c556ea57cec304e55ec4b72e52c1cc098bb01476ed7d90f3de939fe126487b1"
+  },
+  "asr_zipformer14m/joiner-epoch-99-avg-1.int8.onnx": {
+    "bytes": 1795562,
+    "sha256": "a7cf9d82757bdcf786059454495a9ca95e4bd7347f72473fc08d794475c36169"
+  },
+  "asr_zipformer14m/tokens.txt": {
+    "bytes": 48697,
+    "sha256": "8b294db9045d6e5f94647f4c1eec1af4da143a75053c399611444b378ff966ac"
+  },
+  "laya_multilingual/laya/.cache/huggingface/.gitignore": {
+    "bytes": 1,
+    "sha256": "684888c0ebb17f374298b65ee2807526c066094c701bcc7ebbe1c1095f494fc1"
+  },
+  "laya_multilingual/laya/.cache/huggingface/CACHEDIR.TAG": {
+    "bytes": 195,
+    "sha256": "e8893e2dcb3f4545ef67a0a5b7b769113d38eef1aa61c7c7ba14659b02af955f"
+  },
+  "laya_multilingual/laya/.cache/huggingface/download/.gitattributes.metadata": {
+    "bytes": 104,
+    "sha256": "0fa2037e998803d143ccead7758d288751f2cd67d1c37dc9c238e60e0ae80307"
+  },
+  "laya_multilingual/laya/.cache/huggingface/download/README.md.metadata": {
+    "bytes": 104,
+    "sha256": "6884ba005bd11f79e2b515d53c4aba0b8cd4e0c4a7baf45ca510214d25601c37"
+  },
+  "laya_multilingual/laya/.cache/huggingface/download/config.json.metadata": {
+    "bytes": 104,
+    "sha256": "e31063a232482cd17c9b323826e917de8f56149e23352968e242f09734c64e8f"
+  },
+  "laya_multilingual/laya/.cache/huggingface/download/encoder/config.json.metadata": {
+    "bytes": 103,
+    "sha256": "94f6f4c2bd9820e997451110480d75ce27ccdbf15418cbf1904838076962b043"
+  },
+  "laya_multilingual/laya/.cache/huggingface/download/model.safetensors.metadata": {
+    "bytes": 128,
+    "sha256": "1fbb74ef7d625e6749fff76f1164951c13366869c695cecfded500168f37914f"
+  },
+  "laya_multilingual/laya/.cache/huggingface/download/rl_agent_config.json.metadata": {
+    "bytes": 103,
+    "sha256": "2bda66eb8449fb38da8da6c93cc8a11c7bed9c4c511559332b7ea015b4089fa7"
+  },
+  "laya_multilingual/laya/.cache/huggingface/download/tokenizer/tokenizer.json.metadata": {
+    "bytes": 128,
+    "sha256": "249c2bd8bc5c624e5f5cb50d70443efb7c64cde5236181cd69678f435d67e830"
+  },
+  "laya_multilingual/laya/.cache/huggingface/download/tokenizer/tokenizer_config.json.metadata": {
+    "bytes": 103,
+    "sha256": "decffd587c5cc17642bf4db6c4fa3d733143a7a284da7c80ce4f02a114639eed"
+  },
+  "laya_multilingual/laya/.cache/huggingface/trees/1720e3e3357cfe1e281542e223f8273b0890ca34.json": {
+    "bytes": 1315,
+    "sha256": "0f124342e09193ab6cd74c0491a0af29a8582f1151148efe0344371f7c7dc750"
+  },
+  "laya_multilingual/laya/.gitattributes": {
+    "bytes": 1580,
+    "sha256": "caf3ca02d5e883f643e939cbed54f94237f94c171797f0dfea5e25c7e33315b3"
+  },
+  "laya_multilingual/laya/README.md": {
+    "bytes": 9346,
+    "sha256": "e85d16c3fe35fe7094ef51a7cfa81144a5cc07558e5faddcff753a8153e38a0b"
+  },
+  "laya_multilingual/laya/config.json": {
+    "bytes": 160,
+    "sha256": "7add7c041b53f7091e65908553af79ab3f077946e5f2312d510ae13b17c7c134"
+  },
+  "laya_multilingual/laya/encoder/config.json": {
+    "bytes": 1938,
+    "sha256": "83f6916d13ef0f556ac461f28308dc2bffa7ebeadee8ec9e2db5812020ea5bb4"
+  },
+  "laya_multilingual/laya/model.safetensors": {
+    "bytes": 643835514,
+    "sha256": "9d628fd971b700382ac6f65920a86f149777b2e748e0c955fb3b19695aa8f204"
+  },
+  "laya_multilingual/laya/rl_agent_config.json": {
+    "bytes": 472,
+    "sha256": "25061739243b617ad88d1219ba6f8a9c86c5881ca28df024fa2d9b3b2fcc30c6"
+  },
+  "laya_multilingual/laya/tokenizer/tokenizer.json": {
+    "bytes": 34363188,
+    "sha256": "609d8f4c067cd3950f88594c5a802616cea245823836ef5848ee4fc40aab5b6f"
+  },
+  "laya_multilingual/laya/tokenizer/tokenizer_config.json": {
+    "bytes": 545,
+    "sha256": "2c0c4d82d4b4bc6b4ac40b2375e067a1645f78b381a9774248d47915f33d751f"
+  },
+  "pose/pose_landmark_full.tflite": {
+    "bytes": 6440512,
+    "sha256": "e9a5c5cb17f736fafd4c2ec1da3b3d331d6edbe8a0d32395855aeb2cdfd64b9f"
+  },
+  "pose/pose_landmark_heavy.tflite": {
+    "bytes": 27709200,
+    "sha256": "59e42d71bcd44cbdbabc419f0ff76686595fd265419566bd4009ef703ea8e1fe"
+  },
+  "pose/pose_landmark_lite.tflite": {
+    "bytes": 2818358,
+    "sha256": "1150dc68a713b80660b90ef46ce4e85c1c781bb88b6e3512cc64e6a685ba5588"
+  }
+}
