@@ -1,0 +1,37 @@
+:root { --bg: #12151c; --panel: #1b2030; --fg: #d8dee9; --cy: #4fc3f7; --or: #ffb74d; }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 13px/1.4 "Segoe UI", "Microsoft YaHei", sans-serif; }
+#topbar { height: 48px; display: flex; align-items: center; gap: 14px; padding: 0 16px;
+  background: var(--panel); border-bottom: 1px solid #2a3247; }
+#topbar .title { font-weight: 600; }
+.badge { padding: 3px 10px; border-radius: 12px; background: #262d40; }
+.tier-L0 { background: #1565c0; } .tier-L1 { background: #2e7d32; }
+.tier-L2 { background: #f9a825; color: #222; } .tier-L3 { background: #c62828; }
+.conn { margin-left: auto; font-family: Consolas, monospace; }
+main { display: grid; grid-template-columns: 1fr 460px 1fr 240px; gap: 10px; padding: 10px; height: calc(100vh - 58px); }
+.col { display: grid; grid-template-rows: 240px 1fr; gap: 10px; }
+.panel { background: var(--panel); border: 1px solid #2a3247; border-radius: 8px; overflow: hidden; }
+#log { overflow-y: auto; font-family: Consolas, monospace; font-size: 12px; padding: 6px; }
+.logline { white-space: nowrap; }
+.logline.ev { color: #64b5f6; } .logline.fsm { color: #ba68c8; }
+.logline.ack { color: #81c784; } .logline.nack, .logline.fault { color: #ef5350; }
+#panel { display: flex; flex-direction: column; gap: 8px; padding: 10px; }
+#panel button { background: #26304a; color: var(--fg); border: 1px solid #35405e;
+  border-radius: 6px; padding: 8px; cursor: pointer; }
+#panel button:hover { background: #324064; }
+#panel h3 { margin: 0; font-size: 13px; }
+.hint { color: #7f8ba3; font-size: 11px; }
+.lane { fill: #7f8ba3; font-size: 13px; }
+.lane-line { stroke: #2a3247; }
+.node { fill: #223047; stroke: #3a4a6d; }
+.node.mov { stroke: var(--cy); }
+.node.fix { stroke: #555f77; }
+.ntext { fill: var(--fg); font-size: 12px; }
+g { transition: transform 0.3s ease; }
+g.glow rect { stroke-width: 3; stroke: #fff; }
+.lbl { fill: #7f8ba3; }
+.gauge { width: 210px; height: 120px; display: inline-block; }
+#signals { display: flex; flex-wrap: wrap; gap: 4px; padding: 4px; align-content: flex-start; }
+.toast { position: fixed; right: 16px; bottom: 16px; background: #26304a; padding: 10px 16px;
+  border-radius: 8px; border: 1px solid #35405e; }
+.toast.ok { border-color: #81c784; } .toast.err { border-color: #ef5350; }

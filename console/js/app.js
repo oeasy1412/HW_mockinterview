@@ -1,0 +1,139 @@
+/* app.js — boot：/api/snapshot bootstrap → WS 接管；事件路由；热键面板 */
+import { connectTelemetry, connectControl } from "./ws.js";
+import { createStore } from "./state.js";
+import { renderSwimlane, updateSwimlane, updateSrvShade, createSpeedPlot,
+         renderSignals, appendLog, setPaused, toast } from "./components.js";
+
+const store = createStore();
+const $ = (id) => document.getElementById(id);
+let thresholds = {};
+let plot = null, gauges = null, swimNodes = null;
+let ctrl = null;
+
+function fmtTs(ev) {
+  const d = new Date(ev.wall_ts_ms || Date.now());
+  return d.toTimeString().slice(0, 8) + "." + String(d.getMilliseconds()).padStart(3, "0");
+}
+
+function logLine(level, kind, text) {
+  appendLog($("log"), { ts: fmtTs({ wall_ts_ms: Date.now() }), level, kind, text });
+}
+
+function onSnapshot(s) {
+  thresholds = s.thresholds || {};
+  $("tier").textContent = "tier=" + (s.tier ?? "?");
+  $("tier").className = "badge tier-" + (s.tier ?? "NA");
+  $("epoch").textContent = "epoch=" + s.epoch;
+  $("state").textContent = "state=" + s.state;
+  $("state").className = "badge st-" + s.state;
+  $("conn").textContent = (s.client_connected ? "◉9300 " : "○9300 ") +
+    (telUp ? "◉9301 " : "○9301 ") + (httpUp ? "◉8000" : "○8000");
+  updateSwimlane(swimNodes, s.assignments || {}, thresholds);
+  updateSrvShade(document.querySelector("#swim"), s.tier);
+}
+
+let telUp = false, httpUp = false;
+
+function routeEvent(ev) {
+  const v = ev.value || {};
+  const nowS = (ev.ts_ms || Date.now()) / 1000;
+  switch (ev.kind) {
+    case "net.bw_probe":
+      store.ring("bw", nowS, v);
+      plot && plot.push(nowS, v.ewma_mbps || 0, v.burst_mbps || 0, v.passive_mbps || 0);
+      break;
+    case "net.rtt_ms":
+      gauges && gauges.update({ rtt: v.ewma_ms || v.rtt_ctrl_ms });
+      break;
+    case "ws.backlog_bytes":
+      gauges && gauges.update({ backlog_kb: Math.round((v.bytes_max || 0) / 1024) });
+      break;
+    case "pose.fps":
+      gauges && gauges.update({ fps: v.fps });
+      break;
+    case "asr.rtf":
+      gauges && gauges.update({ rtf: v.rtf_ewma });
+      break;
+    case "score.infer_ms":
+      gauges && gauges.update({ laya: v.infer_ms });
+      break;
+    case "fault.decider_event":
+      logLine("ev", ev.kind, JSON.stringify(v));
+      break;
+    case "fault.decider_state":
+      logLine("fsm", "FSM", `${v.from} → ${v.to} (${v.reason ?? ""})`);
+      break;
+    case "placement.changed":
+      logLine(v.ok ? "ack" : "nack", "PATCH/ACK", `epoch=${v.epoch} applied_ms=${v.applied_ms ?? "?"} ${v.reason ?? ""}`);
+      break;
+    case "fault.exec_ack":
+      logLine("ack", "exec.ack", JSON.stringify(v));
+      break;
+    case "fault.exec_fail":
+      logLine("nack", "exec.fail", JSON.stringify(v));
+      break;
+    case "fault.cmd_received":
+      logLine("info", "cmd", JSON.stringify(v));
+      break;
+    default:
+      if (ev.kind.startsWith("fault.")) logLine("fault", ev.kind, JSON.stringify(v));
+  }
+}
+
+async function boot() {
+  swimNodes = renderSwimlane($("swimlane"));
+  plot = createSpeedPlot($("speed"), thresholds);
+  gauges = renderSignals($("signals"), thresholds);
+  logLine("info", "boot", "console starting…");
+
+  try {
+    const r = await fetch("/api/snapshot");
+    if (r.ok) onSnapshot(await r.json());
+    httpUp = true;
+  } catch (e) { logLine("fault", "http", "/api/snapshot 不可用（503/降级）"); }
+
+  connectTelemetry("ws://" + location.hostname + ":9301", routeEvent, (up) => {
+    telUp = up; logLine("info", "ws", "9301 " + (up ? "connected" : "lost"));
+  });
+  ctrl = connectControl("ws://" + location.hostname + ":9300", (msg) => {
+    if (msg.push === "snapshot") onSnapshot(msg.payload);
+    else if (msg.resp) {
+      logLine(msg.resp === "ok" ? "ack" : "nack", "resp",
+        `${msg.req_id ?? ""} ${JSON.stringify(msg.payload ?? {})}`);
+      if (msg.resp === "ok" && msg.payload && msg.payload.applied_ms)
+        toast(`epoch ${msg.epoch ?? ""} applied_ms=${msg.payload.applied_ms}`, "ok");
+      if (msg.resp === "nack") toast("nack: " + (msg.payload && msg.payload.err), "err");
+    }
+  }, (up) => logLine("info", "ws", "9300 " + (up ? "connected" : "lost")));
+
+  // 命令面板（§8.5 热键，避开 F1-F12）
+  const force = (tier) => ctrl.request("FORCE_TIER", { tier, ttl_s: 0 });
+  const inject = (rate, ttl) => ctrl.request("INJECT_WEAK_NET",
+    { rate_mbps: rate, latency_ms: 0, loss_pct: 0, jitter_ms: 0, target: "media", ttl_s: ttl });
+  const keymap = {
+    "1": () => force("L0"), "2": () => force("L1"), "3": () => force("L2"), "4": () => force("L3"),
+    "w": () => inject(2.1, 30), "W": () => inject(0.05, 30), "x": () => inject(0, 0), "X": () => inject(0, 0),
+  };
+  document.addEventListener("keydown", (e) => {
+    if (e.code === "Space") { e.preventDefault();
+      const el = $("log"); setPaused(el, el.dataset.paused ? false : true);
+      toast(el.dataset.paused ? "日志已暂停" : "日志已恢复"); return; }
+    const fn = keymap[e.key];
+    if (fn) { e.preventDefault(); fn().then((r) => {
+      if (r.resp === "nack") toast("nack: " + (r.payload && r.payload.err), "err");
+    }); }
+  });
+  document.querySelectorAll("[data-cmd]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const [cmd, ...args] = btn.dataset.cmd.split(":");
+      if (cmd === "FORCE_TIER") force(args[0]).then((r) => r.resp === "nack" && toast("nack: " + r.payload.err, "err"));
+      if (cmd === "INJECT") inject(parseFloat(args[0]), parseFloat(args[1] || 0))
+        .then((r) => r.resp === "nack" && toast("nack: " + r.payload.err, "err"));
+    });
+  });
+  setInterval(async () => {  // 5s healthz 轮询
+    try { const r = await fetch("/healthz"); httpUp = r.ok; } catch (e) { httpUp = false; }
+  }, 5000);
+}
+
+boot();
