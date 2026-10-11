@@ -23,8 +23,8 @@ from common.schema.messages import (
     unpack_envelope,
 )
 from common.util.clock import MonoClock
+from server.controlplane import BWProber
 from server.gateway import Gateway, ServerConfig
-
 _next_port = itertools.count(19400)
 
 
@@ -76,6 +76,11 @@ def _server(rx: _Rx, *, prefer_stub: bool = True) -> tuple[Gateway, int]:
     gw.pools.asr["paraformer-large-int8"] = gw.pools._make_asr("paraformer-large-int8")
     gw.pools.asr["zipformer-zh-14M-int8"] = gw.pools._make_asr("zipformer-zh-14M-int8")
     gw.pools.score["rubric"] = gw.pools._make_score("rubric")
+    # P0-C（§6 登记改写）：旧裸 Gateway 不挂 prober = 钉死错误装配（session 内置回声
+    # 支路）。改挂生产装配——on_session_open 注册 BWProber（对齐 server/__main__.py），
+    # roundtrip 从此验证 prober 已注册仍回声的真路径。
+    prober = BWProber()
+    gw.dataplane.on_session_open = lambda s: prober.register(s)
     gw.serve_in_thread()
     return gw, gw.dataplane.bound_port
 
@@ -152,11 +157,14 @@ def test_audio_e2e_stub(link, rx) -> None:
         assert link.send_audio_up(1, silence, vad="speech", pcm_ms=100)
     ready = rx.of_type(MsgType.ASR_READY_DOWN)
     assert link.send_audio_up(1, b"", vad="close", eos=True)
-    partials = rx.of_type(MsgType.ASR_PARTIAL_DOWN, timeout=5)
+    # 竞态加固（b1 报告登记，非 §6 原名单）：partial 计数原先在首个 drain 唤醒即盘点，
+    # 与链路批次投递竞速（P0-C 回声时序扰动后间歇 <10）。改为等 0x24 final 静默点再
+    # 盘点——断言语义不变（20 块 → ≥10 partial）。
+    finals = rx.of_type(MsgType.ASR_FINAL_DOWN, timeout=5)
+    partials = [e for e in rx.items if e.type == MsgType.ASR_PARTIAL_DOWN]
     assert len(partials) >= 10, f"partials={len(partials)}"
     texts = [p.payload.decode("utf-8") for p in partials]
     assert any("自我介绍" in t for t in texts), texts[-3:]
-    finals = rx.of_type(MsgType.ASR_FINAL_DOWN, timeout=3)
     assert finals and finals[0].ref == 1
     assert "engine" in finals[0].meta and "rtf_ms" in finals[0].meta
 

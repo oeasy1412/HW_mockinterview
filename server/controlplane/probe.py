@@ -11,6 +11,7 @@ import time
 from dataclasses import dataclass
 from typing import Any
 
+from common.schema.messages import MsgType
 from common.util.clock import MonoClock, ewma
 
 BURST_IDLE_MS = 200.0
@@ -38,11 +39,20 @@ class BWProber:
         self._passive_bytes = 0
         self._passive_t0: float | None = None
         self._passive_mbps = 0.0
+        self._session: Any = None  # P0-C：注册的 DataSession（回声出口）
         self.burst_mbps: float | None = None
 
     def register(self, session: Any) -> None:
-        """Gateway DataSession 挂载：cb(meta, payload: bytes, rx_mono_ms)（兄弟计划契约）。"""
+        """Gateway DataSession 挂载：cb(meta, payload: bytes, rx_mono_ms)。注册后内置
+        回声让位，由本 prober 回 PROBE_ECHO（P0-C：生产装配必须有回声，否则 client
+        probe_sender 收不到 echo，net.rtt_ms.rtt_data_ms 恒缺失）。"""
         session.register_handler(0x50, self._on_frame)
+        self._session = session
+
+    def unregister(self) -> None:
+        if self._session is not None:
+            self._session.unregister_handler(0x50)
+            self._session = None
 
     def _on_frame(self, meta: dict, payload: bytes, rx_mono_ms: float) -> None:
         pid = int(meta.get("probe_id", -1))
@@ -56,6 +66,10 @@ class BWProber:
         cur.total_bytes += len(payload)
         cur.frames += 1
         self._last_burst_mono = time.monotonic()
+        # P0-C：统计更新后末尾回声（ref 不参与 client 匹配；probe_id/idx/of 全在 meta
+        # 透传，client link.on_probe_echo 按 meta 匹配）
+        if self._session is not None:
+            self._session.send(MsgType.PROBE_ECHO, ref=0, meta=dict(meta), payload=payload)
 
     def _close_burst(self) -> None:
         cur, self._cur = self._cur, None

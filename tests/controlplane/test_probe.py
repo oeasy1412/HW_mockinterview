@@ -6,9 +6,27 @@ import asyncio
 
 import pytest
 
+from common.schema.messages import MsgType, pack_envelope, unpack_envelope
 from client.monitor import TelemetryClient
 from client.monitor.probe_sender import ProbeConfig, ProbeSender
 from server.controlplane import BWProber
+
+
+class _FakeSession:
+    """BWProber 挂载的最小 DataSession 替身：记录 handler 注册与 send 调用。"""
+
+    def __init__(self) -> None:
+        self.handlers: dict[int, object] = {}
+        self.sent: list[tuple[int, int, dict, bytes]] = []
+
+    def register_handler(self, mtype: int, cb) -> None:
+        self.handlers[mtype] = cb
+
+    def unregister_handler(self, mtype: int) -> None:
+        self.handlers.pop(mtype, None)
+
+    def send(self, mtype: int, ref: int, meta: dict, payload: bytes = b"") -> None:
+        self.sent.append((mtype, ref, meta, payload))
 
 
 def _feed_burst(prober: BWProber, pid: int, n_frames: int, payload_len: int,
@@ -126,3 +144,62 @@ def test_probe_sender_run_loop_sends() -> None:
     for pid, idx, of in sent:
         per_pid.setdefault(pid, set()).add(idx)
     assert all(len(idxs) == 8 for idxs in per_pid.values())  # 每个 pid 恰好整 burst
+
+
+def test_registered_prober_echoes_frame() -> None:
+    """P0-C (i)：register 后 _on_frame 触发 session.send(PROBE_ECHO)，meta/payload 透传。"""
+    p = BWProber()
+    s = _FakeSession()
+    p.register(s)
+    assert 0x50 in s.handlers
+    meta = {"probe_id": 7, "idx": 2, "of": 8}
+    s.handlers[0x50](meta, b"abc", 1000.0)  # type: ignore[operator]
+    assert len(s.sent) == 1
+    mtype, ref, emeta, payload = s.sent[0]
+    assert mtype == MsgType.PROBE_ECHO
+    assert emeta == meta and payload == b"abc"  # 全透传（client 按 meta 匹配）
+    assert p.snapshot()["fresh"] is True
+
+
+def test_unregister_detaches_session() -> None:
+    p = BWProber()
+    s = _FakeSession()
+    p.register(s)
+    p.unregister()
+    assert 0x50 not in s.handlers and p._session is None
+
+
+def test_echo_does_not_distort_burst_stats() -> None:
+    """P0-C (ii)：回声不破坏 burst 统计（与无回声基线逐值一致）。"""
+    bare = BWProber()
+    _feed_burst(bare, 3, 8, 16384, 0.0, 2.0)
+    p = BWProber()
+    s = _FakeSession()
+    p.register(s)
+    _feed_burst(p, 3, 8, 16384, 0.0, 2.0)
+    assert p.snapshot()["burst_mbps"] == pytest.approx(bare.snapshot()["burst_mbps"])
+    assert p.snapshot()["ewma_mbps"] == pytest.approx(bare.snapshot()["ewma_mbps"])
+    assert len(s.sent) == 8  # 每帧都回声
+    assert all(m[0] == MsgType.PROBE_ECHO for m in s.sent)
+
+
+def test_session_builtin_echo_fallback_without_prober() -> None:
+    """P0-C 回归钉：无 prober 注册时 DataSession 内置回声兜底（防"双回声"回退——
+    session 注册让位语义的唯一守卫）。"""
+    from server.remote_host.session import DataSession
+
+    sent: list[tuple[int, bytes]] = []
+    sess = DataSession(77, send_fn=lambda mtype, buf: sent.append((mtype, buf)))
+    buf = pack_envelope(MsgType.PROBE_UP, session_id=77, ref=9, seq=1, ts_ms=0.0,
+                        meta={"probe_id": 1, "idx": 0, "of": 1}, payload=b"xyz")
+    sess.handle(unpack_envelope(buf), rx_mono_ms=100.0)
+    assert len(sent) == 1 and sent[0][0] == MsgType.PROBE_ECHO
+    assert unpack_envelope(sent[0][1]).ref == 9  # 内置回声透传 env.ref
+    # 注册外部 handler 后内置回声让位：第二次 handle 只产生 prober 回声（ref=0），
+    # 不再双发（防回归到"双回声"）
+    prober = BWProber()
+    prober.register(sess)
+    sess.handle(unpack_envelope(buf), rx_mono_ms=200.0)
+    assert len(sent) == 2  # 仅新增 1 帧 = prober 回声
+    assert unpack_envelope(sent[1][1]).ref == 0
+    assert prober.snapshot()["fresh"] is True

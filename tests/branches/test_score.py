@@ -121,8 +121,10 @@ class TestLayaScorer:
     def test_last_infer_ms_recorded(self, laya: LayaScorer) -> None:
         laya.score(GOOD_ANSWER, "civil-v1-community")
         assert laya.last_infer_ms > 0.0
-        # smoke 基线单题 168ms；三题合一 438ms；当前会话有并行构建争用，放宽到 1.5s 硬上限
-        assert laya.last_infer_ms < 1500.0
+        # smoke 基线单题 168ms；三题合一 438ms。1.5s 阈值在批末全量并发下实测假失败
+        # （附录 A：3 跑 2 败 2141-2337ms；b1 批末门禁再实测 1662ms）——放宽到 3s
+        # 硬上限，仅拦截"推理未记录/数量级回退"的真回归
+        assert laya.last_infer_ms < 3000.0
 
     def test_unrelated_answer_off_topic_mapping(self, laya: LayaScorer) -> None:
         """无关答案：noul 阈值映射按公式核对。
