@@ -4,8 +4,8 @@
 - :9000 数据面 Gateway（EnginePools 预热 + DataplaneGateway；on_session_open 挂
   BWProber 探测帧注册 + server 侧下行遥测 tap）；
 - :9300 ControlWS（client hello/命令中继/快照汇聚）+ :9301 telemetry_handler(hub)
-  （client 上报 + console 订阅扇出）；:8000 start_console_http（stdlib，独占：
-  console 静态 + /api/snapshot + /healthz；Gateway 自身 console_port 置 0 避让）；
+  （client 上报 + console 订阅扇出）；:8000 start_console_http（stdlib，唯一监听：
+  console 静态 + /api/snapshot + /healthz——B2-11 归一后 Gateway 无 HTTP 接缝）；
 - ctrl.attach_placement_sink → ServerApplier.apply（client placement 公告 → server
   三支路换档）；ctrl.attach_sink_rotate → JsonlWriter.begin/end_run；
   hub 订阅泵 → JsonlWriter.append + SummaryAggregator（30s summary.csv）。
@@ -110,9 +110,13 @@ async def _amain(config_path: str) -> None:
 
     # ---- placement 公告 → server BranchRouter（ServerApplier）----
     def on_placement(payload: dict) -> None:
-        pcfg = PlacementConfig.model_validate(payload)
-        out = gw.applier.apply(pcfg)
-        log.info("server applier epoch=%s -> %s", pcfg.epoch, out)
+        try:
+            pcfg = PlacementConfig.model_validate(payload)
+            out = gw.applier.apply(pcfg)
+            log.info("server applier epoch=%s -> %s", pcfg.epoch, out)
+        except Exception:  # noqa: BLE001 - B2-14②：换档失败必留痕，不再静默吞
+            log.exception("server on_placement failed (epoch=%s)",
+                          payload.get("epoch") if isinstance(payload, dict) else None)
 
     ctrl.attach_placement_sink(on_placement)
 
@@ -120,7 +124,7 @@ async def _amain(config_path: str) -> None:
     gw.serve_control(ctrl.handler)
     gw.serve_telemetry(telemetry_handler(hub))
 
-    console_port = int(raw.get("server", {}).get("console_port", 8000)) or 8000
+    console_port = 8000  # :8000 唯一属主 = console_api（B2-11 归一，不再读配置）
 
     def healthz() -> dict:
         snap = ctrl.build_snapshot()
@@ -140,8 +144,11 @@ async def _amain(config_path: str) -> None:
         q = hub.subscribe()
         while True:
             ev = await q.get()
-            writer.append(ev)
-            summary.on_event(ev)
+            try:
+                writer.append(ev)
+                summary.on_event(ev)
+            except Exception:  # noqa: BLE001 - B3-03：append 抛错不再静默杀落盘泵
+                log.exception("telemetry sink append failed")
 
     tasks = [asyncio.create_task(ctrl.ping_loop(), name="ctrl-ping"),
              asyncio.create_task(ctrl.snapshot_loop(), name="ctrl-snapshot"),

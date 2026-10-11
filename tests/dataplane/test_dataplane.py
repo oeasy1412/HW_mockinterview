@@ -61,8 +61,7 @@ class _Rx:
 
 
 def _server(rx: _Rx, *, prefer_stub: bool = True) -> tuple[Gateway, int]:
-    cfg = ServerConfig({"server": {"host": "127.0.0.1", "dataplane_port": 0,
-                                   "console_port": 0},
+    cfg = ServerConfig({"server": {"host": "127.0.0.1", "dataplane_port": 0},
                         "dataplane": {"max_sessions": 4},
                         "pose": {"warm_tiers": ["c1"]},
                         "score": {"preload": False}})

@@ -1,7 +1,12 @@
 """控制台后端（T11）：:8000 = /api/snapshot + /healthz + console/ 静态托管。
 
 环境事实修正：venv 无 fastapi/uvicorn 且禁 pip install → 以 stdlib http.server 实现
-（ThreadingHTTPServer 后台线程），与兄弟 Gateway 的对接口径改为「本模块整体拥有 :8000」：
+（ThreadingHTTPServer 后台线程）。
+
+B2-11 归一口径：本模块整体拥有 :8000；/healthz 由调用方经 healthz_fn 注入（生产档
+__main__ 一份、demo 一份）。Gateway 的内置 HTTP 接缝（_process_http/_http_conn/
+serve_http/HttpHook + ServerConfig.console_port）已随集成收官摘除——:8000 仅剩
+本模块一个监听者。
     srv = start_console_http(fsm_provider, healthz_fn=...)   # 非阻塞
     ...
     stop_console_http(srv)

@@ -121,10 +121,9 @@ class PoseHost:
         tier = assignment.tier
         if tier == self.tier and self._engine is self.pools.pose.get(tier, self._engine):
             return (time.perf_counter() - t0) * 1000
-        eng = self.pools.pose.get(tier)
-        if eng is None:
-            eng = self.pools._make_pose(tier)
-            self.pools.pose[tier] = eng
+        # 未预热档冷建走 ensure_pose（拿 pools 锁；B2-12——原裸调私有 _make_pose
+        # 并无锁写 pools.pose，与 ensure_* 语义分裂）
+        eng = self.pools.ensure_pose(tier)
         old = self._engine
         self._engine = eng
         self.tier = tier

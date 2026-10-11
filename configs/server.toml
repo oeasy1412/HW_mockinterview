@@ -1,17 +1,18 @@
 # server.toml —— server 生产档配置（数据面 + 控制面单文件；单机回环与局域网双机同构）
 # 数据面表由 ImplDataPlane 落地（与 dev_server.toml 同构）；控制面表由 ImplIntegrate 追加。
-# 注意：console_port = 0 → Gateway 的内置 healthz 监听让位（内核分配临时端口），
-#       :8000 由 server/__main__.py 的 start_console_http（stdlib）独占。
+# 注意：:8000 唯一属主 = server/__main__.py 的 start_console_http（stdlib）；
+# Gateway 无 HTTP 挂载（B2-11 集成收官摘除，ServerConfig.console_port 字段已删）。
 
 [server]
 host = "127.0.0.1"
 dataplane_port = 9000
 control_port = 9300
 telemetry_port = 9301
-console_port = 0             # 0 = Gateway 不占 :8000（console 由 stdlib http.server 托管）
 
 [dataplane]
-max_sessions = 1
+max_sessions = 1             # B2-12 警示：调大前必须完成三件事（pools 引擎按会话实例化 /
+                             # BWProber 按会话分桶 / applier 会话路由）——绝非改一个数，
+                             # 否则双 session worker 并发调用同一引擎实例=未定义行为
 
 [models]
 paraformer_dir = "models/asr_paraformer"
@@ -27,54 +28,18 @@ zipformer_threads = 2
 preload = true               # laya 冷加载 ~9s 在进程启动期消化
 
 [pose]
-warm_tiers = ["c1", "c2"]    # c0 懒建（L3/fail_l3 才用）
+warm_tiers = ["c0", "c1", "c2"]  # 部署配置，非协议真相（B2-02⑤：协议目录单点 = placement.py）；
+                                 # B2-12：c0 预热——消弱网降 L3 首刀冷建（实测 c1 首次
+                                 # 1944ms / c2 247ms；冷建期四端口全停，:9000 ping_timeout=3 逼近红线）
 
 [sink]
 results_dir = "experiments/results"
 
 # ---------------------------------------------------------------- 控制面（03 计划 §4）
-# 决策器在 client 进程（D1 裁决）；此表为 server 侧中继的对照口径（与 client [control] 同源）。
-
-[controlplane]
-tick_ms = 100
-eval_period_s = 5.0
-ack_timeout_ms = 2000.0
-cooldown_s = 10.0
-failback_cooldown_s = 30.0
-heartbeat_timeout_s = 3.0
-
-[controlplane.thresholds]
-rtt_up_ms = 200.0            # 待校准
-rtt_down_ms = 80.0
-rtt_hold_down_s = 5.0
-rtt_hold_up_s = 10.0
-bw_l0_down = 6.5             # D4 定案
-bw_l0_up = 8.0               # D4 定案
-bw_l1_down = 1.2             # 定稿
-bw_l1_up = 4.0               # 定稿
-bw_l2_down = 0.15            # 待校准
-bw_l2_up = 0.5               # 待校准
-bw_hold_s = 10.0
-backlog_frames = 3           # 定稿
-backlog_bytes = 262144       # 定稿（256KB）
-backlog_hold_s = 1.0
-backlog_recover_frames = 1
-backlog_recover_hold_s = 5.0
-fps_min = 18.0               # 待校准
-fps_max = 26.0
-fps_hold_down_s = 3.0
-fps_hold_up_s = 10.0
-rtf_max = 0.9
-rtf_p95_max = 1.0
-rtf_min = 0.5
-rtf_hold_down_s = 5.0
-rtf_hold_up_s = 30.0
-laya_max_ms = 500.0          # 待校准
-laya_min_ms = 200.0
-laya_hold_down_n = 3
-laya_hold_up_n = 10
-svr_overload_hold_s = 5.0    # 待校准
-svr_backlog_bytes = 262144
+# 决策器在 client 进程（D1 裁决）：决策参数与迟滞阈值的唯一配置真相 =
+# configs/client_*.toml [control]（DecisionConfig/Thresholds 直映射，单点见
+# client/control/events.py Thresholds）。server 侧只做 :9300/:9301 中继与遥测汇聚，
+# 无决策参数（B2-04：原 [controlplane] 对照死表已删——双表必漂移）。
 
 [probe]
 alpha = 0.3                  # BWProber EWMA（D3）

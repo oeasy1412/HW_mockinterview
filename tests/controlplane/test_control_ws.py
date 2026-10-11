@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 
 import pytest
 import websockets
@@ -247,3 +248,59 @@ async def test_snapshot_push_on_state_change_and_missing_streak() -> None:
     looper.cancel()
     server.close()
     await server.wait_closed()
+
+
+class _StubClient:
+    """无真 WS 的 client 替身：记录 try_send 载荷（ping_loop 行为验证用）。"""
+
+    def __init__(self) -> None:
+        self.sent: list[dict] = []
+
+    def try_send(self, obj: dict) -> None:
+        self.sent.append(obj)
+
+
+async def test_ping_loop_reaps_stale_pings_and_counts_miss() -> None:
+    """B2-10 接线验收：ping_loop 每拍清超龄 pending → on_pong_miss 生效，
+    build_snapshot miss_streak 真实增长（此前 on_pong_miss 只有测试直调）。"""
+    clock = _Clock()
+    ctrl = ControlWS(clock=clock)
+    stub = _StubClient()
+    ctrl._client = stub
+    task = asyncio.create_task(ctrl.ping_loop())
+    try:
+        await asyncio.sleep(1.2)  # beat 1：发 ping seq=1
+        assert [m.get("seq") for m in stub.sent if m.get("t") == "ping"] == [1]
+        assert ctrl.tracker.miss_streak == 0
+        clock.ms += 3500  # seq=1 无 pong 超龄（>3s 阈值）
+        await asyncio.sleep(1.2)  # beat 2：reap → miss++，随后发 ping seq=2
+        assert ctrl.tracker.miss_streak == 1
+        assert ctrl.build_snapshot()["miss_streak"] == 1
+        assert [m.get("seq") for m in stub.sent if m.get("t") == "ping"] == [1, 2]
+        assert ctrl.tracker._pending == {2: clock.ms}  # 过期项已清（无界增长顺治）
+    finally:
+        task.cancel()
+
+
+async def test_bad_placement_injects_exec_fail_and_logs(caplog) -> None:
+    """B2-14 验收：坏 placement（必败 sink）→ hub 出现 exec.fail（带异常摘要）
+    且 caplog 有 exception 记录——不再静默无操作。"""
+    ctrl = ControlWS(clock=_Clock())
+    hub = TelemetryHub()
+    ctrl.attach_hub(hub)
+
+    def boom(payload: dict) -> None:
+        raise ValueError("bad placement payload")
+
+    ctrl.attach_placement_sink(boom)
+    with caplog.at_level(logging.ERROR, logger="controlplane.control_ws"):
+        await ctrl._on_client_msg(object(), {"t": "placement",
+                                             "payload": {"epoch": 9, "tier": "L1"}})
+        await asyncio.sleep(0.05)  # create_task(_maybe_await) 执行
+    fail = hub.latest.get("fault.exec_fail")
+    assert fail is not None, f"exec.fail missing from hub: {sorted(hub.latest)}"
+    assert fail["phase"] == "placement_apply"
+    assert fail["epoch"] == 9
+    assert "ValueError: bad placement payload" in fail["error"]
+    assert any(r.levelno >= logging.ERROR and "placement apply failed" in r.message
+               and r.exc_info is not None for r in caplog.records)

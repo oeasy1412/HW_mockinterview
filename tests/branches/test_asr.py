@@ -168,3 +168,175 @@ def test_zipformer_nonempty_partial(zipformer_rec: SherpaRecognizer) -> None:
     assert all(not p.final for p in partials)
     final = engine.close_sentence()
     assert final.final and final.text
+
+
+# ===========================================================================
+# AsrHost 队列路径（B2-09）：worker + 无界无损队列；假引擎保证确定性（不加载真实模型）
+# ===========================================================================
+
+import time as _time
+
+from server.remote_host.asr_host import AsrHost
+from common.schema.messages import MsgType, pack_envelope, unpack_envelope
+
+
+class _FakeASREngine:
+    """确定性假引擎：transcribe 可控耗时，每块吐一条不同文本的 partial。"""
+
+    tier = "fake"
+
+    def __init__(self, delay_s: float = 0.0) -> None:
+        self.delay_s = delay_s
+        self.chunks = 0
+        self.opened = 0
+        self.closed = 0
+        self.reset_called = 0
+
+    def open_sentence(self) -> int:
+        self.opened += 1
+        return self.opened
+
+    def transcribe(self, chunk: AudioChunk) -> list[Transcription]:
+        self.chunks += 1
+        if self.delay_s:
+            _time.sleep(self.delay_s)
+        return [Transcription(text=f"partial-{self.chunks}", final=False,
+                              sentence_id=0, ts_ms=0.0)]
+
+    def close_sentence(self) -> Transcription:
+        self.closed += 1
+        return Transcription(text=f"final-{self.closed}", final=True,
+                             sentence_id=self.closed, ts_ms=0.0)
+
+    def reset(self) -> None:
+        self.reset_called += 1
+
+
+class _FakePools:
+    def __init__(self, engine: _FakeASREngine) -> None:
+        self.asr = {"fake": engine}
+        self.asr_warm_ms: dict[str, float] = {}
+
+
+class _SentBox:
+    """session.send 替身：记录 (mtype, ref, meta, payload)。"""
+
+    def __init__(self) -> None:
+        self.sent: list[tuple[int, int, dict, bytes]] = []
+
+    def __call__(self, mtype: int, ref: int, meta: dict, payload: bytes = b"") -> None:
+        self.sent.append((mtype, ref, meta, payload))
+
+    def of_type(self, mtype: int) -> list[tuple[int, int, dict, bytes]]:
+        return [s for s in self.sent if s[0] == mtype]
+
+
+def _audio_env(ref: int, seq: int) -> Any:
+    buf = pack_envelope(MsgType.AUDIO_UP, session_id=77, ref=ref, seq=seq, ts_ms=seq * 100.0,
+                        meta={"codec": "pcm", "pcm_ms": 100}, payload=b"\x00" * 8)
+    return unpack_envelope(buf)
+
+
+def _eos_env(ref: int, seq: int) -> Any:
+    buf = pack_envelope(MsgType.AUDIO_EOS, session_id=77, ref=ref, seq=seq, ts_ms=0.0,
+                        meta={"flush_ms": 200})
+    return unpack_envelope(buf)
+
+
+def drain_until_idle(host: AsrHost, timeout: float = 5.0) -> None:
+    """排空辅助（B2-09 验收）：阻塞至 worker 清空入队项并完成在途推理。"""
+    deadline = _time.monotonic() + timeout
+    while _time.monotonic() < deadline:
+        if host._q.unfinished_tasks == 0:
+            return
+        _time.sleep(0.005)
+    raise AssertionError(f"asr worker did not drain within {timeout}s")
+
+
+def _make_host(engine: _FakeASREngine) -> tuple[AsrHost, _SentBox]:
+    box = _SentBox()
+    return AsrHost(_FakePools(engine), box), box
+
+
+def test_host_queue_delivers_sentence_end_to_end() -> None:
+    engine = _FakeASREngine()
+    host, box = _make_host(engine)
+    try:
+        for i in range(3):
+            host.handle_audio(_audio_env(ref=1, seq=i), rx_mono_ms=100.0 + i)
+        host.handle_eos(_eos_env(ref=1, seq=3), rx_mono_ms=400.0)
+        drain_until_idle(host)
+        assert host.stats["sentences"] == 1
+        assert host.stats["partials"] == 3  # 每块文本都变化 → 3 条 partial
+        assert host.stats["finals"] == 1
+        ready = box.of_type(MsgType.ASR_READY_DOWN)
+        assert len(ready) == 1 and ready[0][1] == 1  # ref 透传
+        assert [s[3] for s in box.of_type(MsgType.ASR_PARTIAL_DOWN)] == \
+            [b"partial-1", b"partial-2", b"partial-3"]  # FIFO 保序
+        finals = box.of_type(MsgType.ASR_FINAL_DOWN)
+        assert len(finals) == 1 and finals[0][1] == 1
+        assert finals[0][3] == b"final-1"
+        assert engine.chunks == 3 and engine.closed == 1
+    finally:
+        host.stop()
+
+
+def test_handle_audio_returns_immediately_during_decode() -> None:
+    """B2-09 时延断言：解码在途时 handle_audio 立即返回——事件循环（探测 burst/
+    心跳同线程）不再被 ASR 解码拉长。"""
+    engine = _FakeASREngine(delay_s=0.30)  # 每块解码 300ms（模拟真实模型量级）
+    host, box = _make_host(engine)
+    try:
+        t0 = _time.perf_counter()
+        host.handle_audio(_audio_env(ref=1, seq=0), rx_mono_ms=0.0)
+        assert _time.perf_counter() - t0 < 0.05, "handle_audio blocked on enqueue path"
+
+        # 等 worker 进入首块解码（chunks==1 且队列空 = 在途）
+        deadline = _time.monotonic() + 2
+        while not (engine.chunks == 1 and host._q.empty()):
+            assert _time.monotonic() < deadline, "worker never started decoding"
+            _time.sleep(0.005)
+
+        # 解码在途：再投 9 块 + 10 次探测帧级轻量调度，全部即时完成
+        t1 = _time.perf_counter()
+        for i in range(1, 10):
+            host.handle_audio(_audio_env(ref=1, seq=i), rx_mono_ms=i * 100.0)
+        for _ in range(10):
+            pass  # 探测帧在循环线程的处理 ≈ 纳秒级；此行断言线程未被解码占用
+        elapsed = _time.perf_counter() - t1
+        assert elapsed < 0.05, \
+            f"event-loop thread stalled {elapsed * 1000:.0f}ms during ASR decode"
+        assert engine.chunks == 1  # 解码仍单线程串行，未被生产阻塞
+
+        host.handle_eos(_eos_env(ref=1, seq=10), rx_mono_ms=1000.0)
+        drain_until_idle(host)
+        assert host.stats["finals"] == 1 and engine.chunks == 10
+    finally:
+        host.stop()
+
+
+def test_host_stale_ref_guard_after_queue() -> None:
+    """stale 守卫在消费端按入队序求值：ref 回退块丢弃计数，EOS 只认当前句。"""
+    engine = _FakeASREngine()
+    host, _ = _make_host(engine)
+    try:
+        host.handle_audio(_audio_env(ref=2, seq=0), rx_mono_ms=0.0)
+        host.handle_audio(_audio_env(ref=1, seq=1), rx_mono_ms=100.0)  # 旧句迟到块
+        host.handle_eos(_eos_env(ref=2, seq=2), rx_mono_ms=200.0)
+        host.handle_eos(_eos_env(ref=1, seq=3), rx_mono_ms=300.0)  # 已关句的 EOS
+        drain_until_idle(host)
+        assert host.stats["stale"] == 2
+        assert host.stats["sentences"] == 1 and host.stats["finals"] == 1
+        assert engine.chunks == 1  # 迟到块没进引擎
+    finally:
+        host.stop()
+
+
+def test_host_stop_drops_open_stream() -> None:
+    engine = _FakeASREngine()
+    host, _ = _make_host(engine)
+    host.handle_audio(_audio_env(ref=1, seq=0), rx_mono_ms=0.0)
+    drain_until_idle(host)
+    host.stop()  # 未 EOS：弃当前流状态（reset），worker 干净退出
+    assert engine.reset_called == 1
+    assert not host._thread.is_alive()

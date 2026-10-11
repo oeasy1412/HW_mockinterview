@@ -1,14 +1,13 @@
-"""Gateway —— 四端口骨架（02 计划 §5.2）。
+"""Gateway —— 三端口骨架（02 计划 §5.2）。
 
-:9000 数据面（本计划全归我）；:9300 控制 / :9301 遥测 → 03 填 ConnHandler；
-:8000 healthz + 外部 HTTP 钩子（无 fastapi：钩子签名
-``hook(method, path) -> tuple[int, str, bytes] | None``，返回 (status, content_type, body)）。
+:9000 数据面（本计划全归我）；:9300 控制 / :9301 遥测 → 03 填 ConnHandler。
+:8000（console 静态 + /api/snapshot + /healthz）唯一属主 = server/console_api.py
+（B2-11 归一：内置 HTTP 接缝已随集成收官摘除，本模块不再监听任何 HTTP 端口）。
 """
 
 from __future__ import annotations
 
 import asyncio
-import json
 import signal
 import threading
 from pathlib import Path
@@ -16,7 +15,6 @@ from typing import Any, Callable
 
 import websockets
 from websockets.asyncio.server import Server
-from websockets.http11 import Response
 
 from common.util.config import load_toml
 from common.util.logging import get_logger
@@ -28,7 +26,6 @@ from .remote_host.pools import EnginePools
 log = get_logger("server.gateway")
 
 ConnHandler = Callable[[Any], Any]  # async def handler(ws) —— 连接建立后整体移交
-HttpHook = Callable[[str, str], tuple[int, str, bytes] | None]
 
 
 class ServerConfig:
@@ -40,7 +37,6 @@ class ServerConfig:
         self.dataplane_port: int = int(server.get("dataplane_port", 9000))
         self.control_port: int = int(server.get("control_port", 9300))
         self.telemetry_port: int = int(server.get("telemetry_port", 9301))
-        self.console_port: int = int(server.get("console_port", 8000))
         dp = raw.get("dataplane", {})
         self.max_sessions: int = int(dp.get("max_sessions", 1))
         m = raw.get("models", {})
@@ -73,7 +69,6 @@ class Gateway:
         self._servers: list[Server] = []
         self._control_handler: ConnHandler | None = None
         self._telemetry_handler: ConnHandler | None = None
-        self._http_hook: HttpHook | None = None
         self._stop_ev = asyncio.Event()
 
     # ------------------------------------------------------------------ 03 挂载点
@@ -93,10 +88,6 @@ class Gateway:
         """:9301 → 03 注入。"""
         self._telemetry_handler = handler
 
-    def serve_http(self, http_hook: HttpHook | None = None) -> None:
-        """:8000 healthz + 外部 HTTP 钩子（console 静态由钩子实现）。"""
-        self._http_hook = http_hook
-
     # ------------------------------------------------------------------ 运行
 
     async def run_async(self, ready: threading.Event | None = None) -> None:
@@ -114,38 +105,10 @@ class Gateway:
                 self._servers.append(await websockets.serve(
                     handler, self.cfg.host, port, compression=None, max_size=None))
                 log.info("port :%s mounted", port)
-        self._servers.append(await websockets.serve(
-            self._http_conn, self.cfg.host, self.cfg.console_port,
-            compression=None, process_request=self._process_http))
-        log.info("console+healthz :%s ready", self.cfg.console_port)
         if ready is not None:
             ready.set()
         await self._stop_ev.wait()
         await self.shutdown()
-
-    async def _http_conn(self, conn: Any) -> None:
-        """HTTP 由 process_request 直接应答并关闭；升级连接（不该出现）等待关闭。"""
-        await conn.wait_closed()
-
-    def _process_http(self, conn: Any, request: Any) -> Response | None:
-        def _resp(status: int, ctype: str, body: bytes) -> Response:
-            return Response(status, "OK", [("Content-Type", ctype),
-                                           ("Content-Length", str(len(body)))], body)
-        path = request.path
-        if path.startswith("/healthz"):
-            return _resp(200, "application/json",
-                         json.dumps({"status": "ok",
-                                     "sessions": len(self.dataplane.sessions)}).encode())
-        if self._http_hook is not None:
-            try:
-                res = self._http_hook(request.method, path)
-            except Exception:  # noqa: BLE001
-                log.exception("http hook failed")
-                res = None
-            if res is not None:
-                status, ctype, body = res
-                return _resp(status, ctype, body)
-        return _resp(404, "text/plain", b"not found")
 
     async def shutdown(self) -> None:
         for s in self._servers:

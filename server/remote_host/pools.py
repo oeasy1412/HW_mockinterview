@@ -3,6 +3,13 @@
 真实引擎（common/engines，W1/W2/W3 落地）优先；import/构造失败 → 合成桩兜底并告警
 （保证数据面骨架先行可跑，模型到位后自动切换）。prefer_stub=True 强制桩（确定性测试）。
 引擎单线程使用约束：每个 host 只在自己的 worker 线程里调用引擎。
+
+多会话警示（P1-7 / B2-12）：引擎实例进程级共享 + max_sessions=1 是锁定前提。
+调大 max_sessions 前必须完成三件事，绝不是改一个配置数：
+  ① pools 引擎实例按会话实例化（否则两个 session 的 worker 线程并发调用同一
+     mediapipe/ONNX/sherpa 会话——结果未定义）；
+  ② BWProber 按会话分桶（现单实例 burst/_ewma 状态跨 session 混流）；
+  ③ ServerApplier/gateway._get_hosts 明确会话路由（现只取第一个 session）。
 """
 
 from __future__ import annotations
@@ -63,6 +70,7 @@ class EnginePools:
         laya_dir: str = "models/laya_multilingual/laya",
         rubrics_dir: str = "configs/rubrics",
         pose_tiers: tuple[str, ...] = ("c1", "c2"),
+        # 部署配置，非协议真相（B2-02⑤ 移交项）：tier 串协议真相在 common/schema/placement
         asr_tiers: tuple[str, ...] = ("paraformer-large-int8", "zipformer-zh-14M-int8"),
         score_tiers: tuple[str, ...] = ("laya-322M", "rubric"),
         paraformer_threads: int = 4,
@@ -157,6 +165,15 @@ class EnginePools:
                 self.pose[tier] = self._make_pose(tier)
                 self.pose_warm_ms[tier] = 0.0
             return self.pose[tier]
+
+    def ensure_asr(self, tier: AsrTier) -> Any:
+        """懒加载（B2-12：host.apply 未预热档冷建统一走此入口拿锁——原 pose/asr
+        apply 裸调私有 _make_* 并无锁写 dict，与 ensure_* 语义分裂）。线程安全。"""
+        with self._lock:
+            if tier not in self.asr:
+                self.asr[tier] = self._make_asr(tier)
+                self.asr_warm_ms[tier] = 0.0
+            return self.asr[tier]
 
     # ------------------------------------------------------------------ 状态
 
