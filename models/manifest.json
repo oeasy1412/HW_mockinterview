@@ -1,4 +1,8 @@
 {
+  "asr_paraformer/0.wav": {
+    "bytes": 321744,
+    "sha256": "7d93384ca14702cc584a7a33fe2fed92e89e708549161cb12ea38c916882103b"
+  },
   "asr_paraformer/decoder.int8.onnx": {
     "bytes": 71664561,
     "sha256": "f3cca9f77bb9d93c8fcbfb63ae617b6b1ee96818df3aa3b151c40658fe38594f"
@@ -102,6 +106,10 @@
   "laya_multilingual/laya/tokenizer/tokenizer_config.json": {
     "bytes": 545,
     "sha256": "2c0c4d82d4b4bc6b4ac40b2375e067a1645f78b381a9774248d47915f33d751f"
+  },
+  "pose/person.jpg": {
+    "bytes": 487438,
+    "sha256": "33b198a1d2839bb9ac4c65d61f9e852196793cae9a0781360859425f6022b69c"
   },
   "pose/pose_landmark_full.tflite": {
     "bytes": 6440512,

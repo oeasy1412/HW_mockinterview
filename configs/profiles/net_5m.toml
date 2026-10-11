@@ -1,0 +1,7 @@
+# 5 Mbps 档（L1↔L2 迟滞 <1.2/>4 的主战场；OPT-5-weak 为关键 cell ×3）
+[weaknet]
+target = "media"
+rate_mbps = 5
+latency_ms = 20
+jitter_ms = 8
+loss_pct = 0.0

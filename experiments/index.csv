@@ -1,1 +1,17 @@
-run_id,date,scene,git_rev,params_ver,conclusion
+run_id,date_utc,kind,scene,params_ver,git_rev,one_line_conclusion
+20261011T1109Z_profile_fe3bcdfa,2026-10-11T11:09:35Z,profile,codec,,fe3bcdfa,"codec: 31 keys, side=server"
+20261011T1110Z_profile_fe3bcdfa,2026-10-11T11:10:31Z,profile,codec,,fe3bcdfa,"codec: 27 keys, side=server"
+20261011T1112Z_baseline_fe3bcdfa,2026-10-11T11:12:15Z,baseline,"cam_slow,vid_a_fast",,fe3bcdfa,7382 events → summary.csv
+20261011T1113Z_matrix_synthetic,2026-10-11T11:12:30Z,matrix_cell,summary,,fe3bcdfa,2 cells → summary.csv
+20261011T1113Z_matrix_synthetic,2026-10-11T11:13:41Z,matrix_cell,summary,,fe3bcdfa,2 cells → summary.csv
+20261011T1114Z_profile_fe3bcdfa,2026-10-11T11:14:43Z,profile,pose,,fe3bcdfa,"pose: 4 keys, side=server"
+20261011T1114Z_profile_fe3bcdfa,2026-10-11T11:14:59Z,profile,pose,,fe3bcdfa,"pose: 4 keys, side=client"
+20261011T1115Z_profile_fe3bcdfa,2026-10-11T11:15:11Z,profile,asr,,fe3bcdfa,"asr: 6 keys, side=server"
+20261011T1115Z_profile_fe3bcdfa,2026-10-11T11:15:27Z,profile,asr,,fe3bcdfa,"asr: 3 keys, side=client"
+20261011T1115Z_profile_fe3bcdfa,2026-10-11T11:15:51Z,profile,laya,,fe3bcdfa,"laya: 4 keys, side=server"
+20261011T1116Z_profile_fe3bcdfa,2026-10-11T11:16:35Z,profile,laya,,fe3bcdfa,"laya: 4 keys, side=server"
+20261011T1116Z_profile_fe3bcdfa,2026-10-11T11:16:51Z,profile,codec,,fe3bcdfa,"codec: 27 keys, side=client"
+20261011T1116Z_profile_fe3bcdfa,2026-10-11T11:16:57Z,profile,asr,,fe3bcdfa,"asr: 3 keys, side=client"
+20261011T1117Z_profile_fe3bcdfa,2026-10-11T11:17:17Z,profile,laya,,fe3bcdfa,"laya: 4 keys, side=client"
+20261011T1118Z_profile_fe3bcdfa,2026-10-11T11:18:05Z,profile,asr,,fe3bcdfa,"asr: 6 keys, side=client"
+20261011T1118Z_profile_fe3bcdfa,2026-10-11T11:18:59Z,profile,to_costmodel,params_test.toml,fe3bcdfa,回填 82 键 → params_test.toml；翻转 1

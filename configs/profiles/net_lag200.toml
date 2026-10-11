@@ -1,0 +1,9 @@
+# 纯延迟档（RTT 触发演示用，E6.1 热键 F9）
+# rate_mbps=0 语义在执行器=整体清除，无法表达纯延迟 → 下发时换 1000Mbps 中性桶
+# （45KB 帧在 1Gbps 下等待 ≈0.36ms，物理等价不限速；weaknet_payload 自动换算）
+[weaknet]
+target = "media"
+rate_mbps = 0
+latency_ms = 200
+jitter_ms = 30
+loss_pct = 0.0

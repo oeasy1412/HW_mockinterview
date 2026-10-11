@@ -8,8 +8,11 @@ import sys
 import sysconfig
 from pathlib import Path
 
-from common.util.config import assert_ascii_path
+_REPO = Path(__file__).resolve().parent.parent
+if str(_REPO) not in sys.path:
+    sys.path.insert(0, str(_REPO))
 
+from common.util.config import assert_ascii_path  # noqa: E402
 
 def main() -> None:
     repo = Path(__file__).resolve().parent.parent

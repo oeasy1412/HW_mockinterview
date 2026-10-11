@@ -1,0 +1,28 @@
+# dev_server.toml —— 数据面 server 配置（单机回环开发档）
+# 03 控制面在同一文件追加 [controlplane]/[probe] 表（顺序写入，勿并发编辑）
+
+[server]
+host = "127.0.0.1"
+dataplane_port = 9000
+control_port = 9300
+telemetry_port = 9301
+console_port = 8000
+
+[dataplane]
+max_sessions = 1
+
+[models]
+paraformer_dir = "models/asr_paraformer"
+zipformer_dir = "models/asr_zipformer14m"
+laya_dir = "models/laya_multilingual/laya"
+rubrics_dir = "configs/rubrics"
+
+[asr]
+paraformer_threads = 4
+zipformer_threads = 2
+
+[score]
+preload = true          # laya 冷加载 ~9s 在进程启动期消化
+
+[pose]
+warm_tiers = ["c1", "c2"]  # c0 懒建（L3/fail_l3 才用）

@@ -1,0 +1,99 @@
+<!doctype html>
+<!-- 面试者 UI（DP-5）：四区布局 = 字幕条 / 档位徽章 / 提示横幅 / 骨架canvas+缩略图叠加；
+     原生 JS 无框架，逻辑全在 app.js -->
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>面试者 UI · :8800</title>
+<style>
+  :root {
+    --bg: #0b0f14; --panel: #121820; --line: #223041;
+    --text: #e8edf2; --dim: #9aa0a6;
+    --cyan: #00e5ff; --orange: #ff9100;
+    --green: #22c55e; --amber: #eab308; --red: #ef4444;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; height: 100vh; display: flex; flex-direction: column;
+    background: var(--bg); color: var(--text);
+    font: 15px/1.5 "Segoe UI", "Microsoft YaHei", sans-serif;
+  }
+  header {
+    display: flex; align-items: center; gap: 14px; padding: 8px 14px;
+    border-bottom: 1px solid var(--line); background: var(--panel);
+  }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: #555; display: inline-block; }
+  .dot.up { background: var(--green); }
+  .dot.connecting { background: var(--amber); }
+  .dot.down { background: var(--red); }
+  .dot.limited { background: var(--amber); }
+  .stat { display: flex; align-items: center; gap: 6px; color: var(--dim); font-size: 13px; }
+  #metrics {
+    margin-left: auto; color: var(--dim); font-size: 12.5px;
+    font-variant-numeric: tabular-nums;
+  }
+  #badges { display: flex; align-items: center; gap: 10px; padding: 10px 14px; flex-wrap: wrap; }
+  .chip {
+    padding: 3px 12px; border-radius: 999px; border: 1px solid var(--line);
+    background: var(--panel); font-size: 13px; white-space: nowrap;
+  }
+  .chip.local { border-color: var(--cyan); }
+  .chip.remote { border-color: var(--orange); }
+  #badge-tier { font-size: 18px; font-weight: 700; padding: 4px 18px; border-width: 2px; }
+  #placement-reason { color: var(--dim); font-size: 12.5px; margin-left: 4px; }
+  main {
+    flex: 1; display: flex; align-items: center; justify-content: center;
+    position: relative; min-height: 0;
+  }
+  #stage { position: relative; width: 640px; height: 480px; max-width: 96vw; }
+  #thumb {
+    position: absolute; inset: 0; width: 100%; height: 100%;
+    object-fit: cover; display: block;
+  }
+  #skeleton { position: absolute; inset: 0; width: 100%; height: 100%; border: 1px solid var(--line); }
+  #banner {
+    position: absolute; left: 50%; bottom: 24px; transform: translate(-50%, 8px);
+    background: rgba(234, 179, 8, .95); color: #1c1917; font-weight: 600;
+    padding: 10px 22px; border-radius: 10px; opacity: 0; pointer-events: none;
+    transition: opacity .25s ease, transform .25s ease; max-width: 80vw;
+  }
+  #banner.show { opacity: 1; transform: translate(-50%, 0); }
+  footer {
+    border-top: 1px solid var(--line); background: var(--panel);
+    padding: 18px 20px; min-height: 84px;
+    display: flex; align-items: center; justify-content: center;
+  }
+  #sub-text { font-size: 26px; text-align: center; color: var(--dim); transition: color .2s; }
+  #sub-text.final { color: #fff; }
+  #sub-text.fade { animation: fadein .35s ease; }
+  @keyframes fadein {
+    from { opacity: 0; transform: translateY(6px); }
+    to   { opacity: 1; transform: none; }
+  }
+</style>
+</head>
+<body>
+  <header>
+    <span class="stat"><span class="dot" id="dot-server"></span><span id="lbl-server">connecting</span></span>
+    <span class="stat"><span class="dot" id="dot-link"></span><span id="lbl-link">…</span></span>
+    <span id="metrics">—</span>
+  </header>
+  <section id="badges">
+    <span class="chip" id="badge-tier">L—</span>
+    <span class="chip" id="chip-pose">pose: —</span>
+    <span class="chip" id="chip-asr">asr: —</span>
+    <span class="chip" id="chip-score">score: —</span>
+    <span id="placement-reason"></span>
+  </section>
+  <main>
+    <div id="stage">
+      <img id="thumb" alt="">
+      <canvas id="skeleton" width="640" height="480"></canvas>
+    </div>
+    <div id="banner"><span id="banner-text"></span></div>
+  </main>
+  <footer><div id="sub-text"></div></footer>
+  <script src="/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,6 @@
+name = "ctrl_cam_slow_c1"
+duration_s = 120
+video_source = "camera"
+audio_source = ["assets/audio/q1_slow.wav", "assets/audio/q2_slow.wav", "assets/audio/q3_slow.wav"]
+questions = "assets/questions/governance.json"
+pose_tier = "c1"                  # 对照轮：姿态档 c1（基线默认 c0）

@@ -1,0 +1,218 @@
+"use strict";
+
+/* 面试者 UI 前端（DP-5）：原生 JS，无框架。
+ * 连 ws://<location.host>/ws；文本帧=JSON 事件（subtitle/placement/action/status/metric），
+ * 二进制帧=1B kind + payload。断线 1s 自动重连。 */
+
+// ===== 协议常量 =====
+
+// MediaPipe Pose 33 点标准连接（mp.solutions.drawing_utils.POSE_CONNECTIONS，v0.10.21 导出），35 条边
+const POSE_CONNECTIONS = [
+  [0, 1], [1, 2], [2, 3], [3, 7], [0, 4], [4, 5], [5, 6], [6, 8], [9, 10],
+  [11, 12], [11, 13], [13, 15], [15, 17], [15, 19], [15, 21], [17, 19],
+  [12, 14], [14, 16], [16, 18], [16, 20], [16, 22], [18, 20],
+  [11, 23], [12, 24], [23, 24],
+  [23, 25], [25, 27], [27, 29], [29, 31], [31, 27],
+  [24, 26], [26, 28], [28, 30], [30, 32], [32, 28],
+];
+
+const KIND_SKELETON = 0x01;   // 1B kind + 33×4 float32 LE（x,y,z,visibility 归一化）
+const KIND_THUMBNAIL = 0x02;  // 1B kind + JPEG bytes
+const POINTS = 33;
+const SKELETON_BYTES = 1 + POINTS * 4 * 4; // 529
+
+const COLOR_LOCAL = "#00e5ff";   // 双端颜色约定：本地=青
+const COLOR_REMOTE = "#ff9100";  // 远程=橙
+const RECONNECT_MS = 1000;
+const ACTION_COOLDOWN_MS = 10000; // 同 code 冷却去重窗口
+const ACTION_HIDE_MS = 5000;      // 横幅自动消隐
+const HIDE_VIS = 0.5;             // mean visibility 低于此值隐藏骨架
+
+// ===== DOM 与状态 =====
+
+const $ = (id) => document.getElementById(id);
+const canvas = $("skeleton");
+const ctx = canvas.getContext("2d");
+const thumb = $("thumb");
+const subText = $("sub-text");
+const banner = $("banner");
+const bannerText = $("banner-text");
+const metricsEl = $("metrics");
+const reasonEl = $("placement-reason");
+const chips = { pose: $("chip-pose"), asr: $("chip-asr"), score: $("chip-score") };
+
+let ws = null;
+let curSentenceId = null;
+let lastPoseBackend = "local"; // 骨架颜色跟随最近 placement.pose.backend
+let thumbUrl = null;
+let bannerTimer = 0;
+const actionCooldown = new Map(); // code -> performance.now()
+
+// ===== WS 连接（断线 1s 自动重连）=====
+
+function connect() {
+  setServerDot("connecting");
+  ws = new WebSocket(`ws://${location.host}/ws`);
+  ws.binaryType = "arraybuffer";
+  ws.onopen = () => setServerDot("up");
+  ws.onmessage = (e) => {
+    if (typeof e.data === "string") {
+      try {
+        handleEvent(JSON.parse(e.data));
+      } catch { /* 坏帧忽略，不致命 */ }
+    } else {
+      handleBinary(e.data);
+    }
+  };
+  ws.onclose = () => {
+    setServerDot("down");
+    setTimeout(connect, RECONNECT_MS);
+  };
+  ws.onerror = () => ws.close();
+}
+
+// ===== JSON 事件处理 =====
+
+function handleEvent(evt) {
+  switch (evt.type) {
+    case "subtitle": return onSubtitle(evt);
+    case "placement": return onPlacement(evt);
+    case "action": return onAction(evt);
+    case "status": return onStatus(evt);
+    case "metric": return onMetric(evt);
+  }
+}
+
+// ① 字幕条：同 sentence_id 覆盖更新；句切换淡入；final 白字
+function onSubtitle(evt) {
+  if (evt.sentence_id !== curSentenceId) {
+    curSentenceId = evt.sentence_id;
+    subText.classList.remove("fade", "final");
+    void subText.offsetWidth; // 重置动画
+    subText.classList.add("fade");
+  }
+  subText.textContent = evt.text ?? "";
+  subText.classList.toggle("final", !!evt.final);
+}
+
+// ② 档位徽章：L 档大 chip + 三支路小 chip
+function onPlacement(evt) {
+  const tierChip = $("badge-tier");
+  const t = String(evt.tier ?? "—");
+  tierChip.textContent = t.startsWith("L") || t === "—" ? t : `L${t}`;
+  const br = evt.branches || {};
+  for (const name of ["pose", "asr", "score"]) {
+    const b = br[name];
+    const el = chips[name];
+    el.textContent = branchLabel(name, b);
+    el.classList.toggle("local", !!b && b.backend !== "remote");
+    el.classList.toggle("remote", !!b && b.backend === "remote");
+  }
+  reasonEl.textContent = evt.reason ? `· ${evt.reason}` : "";
+  if (br.pose && br.pose.backend) lastPoseBackend = String(br.pose.backend);
+}
+
+// 分支 chip 文案（对齐计划示例：pose:c1 本地 / asr:remote paraformer / score:local rubric）
+function branchLabel(name, b) {
+  if (!b) return `${name}: —`;
+  const tier = String(b.tier ?? "—");
+  const short = tier.split("-")[0];
+  if (b.backend === "remote") return `${name}:remote ${short}`;
+  if (name === "pose") return `${name}:${tier} 本地`;
+  return `${name}:local ${tier}`;
+}
+
+// ③ 提示横幅：同 code 10s 冷却去重，显示 5s 自动消隐
+function onAction(evt) {
+  const now = performance.now();
+  const last = actionCooldown.get(evt.code) ?? -Infinity;
+  if (now - last < ACTION_COOLDOWN_MS) return;
+  actionCooldown.set(evt.code, now);
+  bannerText.textContent = evt.text || evt.code;
+  banner.classList.add("show");
+  clearTimeout(bannerTimer);
+  bannerTimer = setTimeout(() => banner.classList.remove("show"), ACTION_HIDE_MS);
+}
+
+// 顶部状态点：server: up/connecting/down、link: ok/limited
+function onStatus(evt) {
+  if (evt.server) setServerDot(String(evt.server));
+  if (evt.link) setLinkDot(String(evt.link));
+}
+
+const SERVER_LABEL = { up: "server: up", connecting: "server: connecting", down: "server: down" };
+const LINK_LABEL = { ok: "link: ok", limited: "link: limited" };
+
+function setServerDot(state) {
+  const dot = $("dot-server");
+  dot.className = `dot ${state}`;
+  $("lbl-server").textContent = SERVER_LABEL[state] || state;
+}
+
+function setLinkDot(state) {
+  const dot = $("dot-link");
+  dot.className = `dot ${state}`;
+  $("lbl-link").textContent = LINK_LABEL[state] || state;
+}
+
+// 迷你仪表文本（字段缺省跳过）
+function onMetric(m) {
+  const parts = [];
+  if (isFinite(m.pose_fps)) {
+    parts.push(`pose ${m.pose_fps.toFixed(1)}fps` + (isFinite(m.pose_infer_ms) ? `/${m.pose_infer_ms.toFixed(1)}ms` : ""));
+  }
+  if (isFinite(m.asr_rtf)) parts.push(`asr rtf ${m.asr_rtf.toFixed(2)}`);
+  if (isFinite(m.score_infer_ms)) parts.push(`score ${m.score_infer_ms.toFixed(1)}ms`);
+  if (isFinite(m.e2e_pose_ms)) parts.push(`e2e ${m.e2e_pose_ms.toFixed(1)}ms`);
+  metricsEl.textContent = parts.join(" · ") || "—";
+}
+
+// ===== 二进制帧处理 =====
+
+function handleBinary(buffer) {
+  const view = new DataView(buffer);
+  if (view.byteLength < 1) return;
+  const kind = view.getUint8(0);
+  if (kind === KIND_SKELETON) {
+    if (view.byteLength >= SKELETON_BYTES) drawSkeleton(view);
+  } else if (kind === KIND_THUMBNAIL) {
+    if (view.byteLength > 1) showThumb(new Uint8Array(buffer, 1));
+  }
+}
+
+// ④ 骨架 canvas：33×4 float32 LE → 折线绘制；颜色由最近 placement.pose.backend 决定
+function drawSkeleton(view) {
+  const pts = new Float32Array(POINTS * 4);
+  for (let i = 0; i < pts.length; i++) pts[i] = view.getFloat32(1 + i * 4, true); // LE
+  let visSum = 0;
+  for (let i = 0; i < POINTS; i++) visSum += pts[i * 4 + 3];
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  if (visSum / POINTS < HIDE_VIS) return; // mean visibility<0.5 隐藏
+  const color = lastPoseBackend === "remote" ? COLOR_REMOTE : COLOR_LOCAL;
+  const w = canvas.width, h = canvas.height;
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 2;
+  ctx.lineCap = "round";
+  ctx.beginPath();
+  for (const [a, b] of POSE_CONNECTIONS) {
+    ctx.moveTo(pts[a * 4] * w, pts[a * 4 + 1] * h);
+    ctx.lineTo(pts[b * 4] * w, pts[b * 4 + 1] * h);
+  }
+  ctx.stroke();
+  ctx.fillStyle = color;
+  for (let i = 0; i < POINTS; i++) {
+    ctx.beginPath();
+    ctx.arc(pts[i * 4] * w, pts[i * 4 + 1] * h, 3, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+// 缩略图：剩余字节 → blob → img.src（旧 URL 及时回收）
+function showThumb(bytes) {
+  const blob = new Blob([bytes], { type: "image/jpeg" });
+  if (thumbUrl) URL.revokeObjectURL(thumbUrl);
+  thumbUrl = URL.createObjectURL(blob);
+  thumb.src = thumbUrl;
+}
+
+connect();
