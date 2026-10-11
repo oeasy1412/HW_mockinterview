@@ -153,12 +153,13 @@ def test_solve_min_cut_override_precedence() -> None:
 # ---- c_ij_ms 边界 ----
 
 def test_c_ij_values_and_boundary() -> None:
+    from common.costmodel.solver import INF_COST
+
     assert c_ij_ms(46694, 1e8) == pytest.approx(3.73552, abs=1e-6)
     assert c_ij_ms(528, 1e8) == pytest.approx(0.04224, abs=1e-6)
-    with pytest.raises(ValueError):
-        c_ij_ms(100, 0)
-    with pytest.raises(ValueError):
-        c_ij_ms(100, -1)
+    # D-守卫（联调实测修复）：带宽未知/为 0 → 返回 INF_COST（安全侧全本地），不再抛 ValueError
+    assert c_ij_ms(100, 0) == INF_COST
+    assert c_ij_ms(100, -1) == INF_COST
 
 
 def test_build_branch_graph_shape() -> None:

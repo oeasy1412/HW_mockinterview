@@ -12,11 +12,17 @@ from .params import BranchParams, CostParams
 
 S, T = "client", "server"  # 源=客户端锚点，汇=服务器锚点
 
+INF_COST = 1e9  # 未知/零带宽 → 跨端边代价视为无穷（安全侧：一切留本地，ADR-C5 外壳语义）
+
 
 def c_ij_ms(n_bytes: float, bw_bps: float) -> float:
-    """C_ij = 8×bytes / BW × 1000（ms，串行传输时延/单元）；bw_bps<=0 → ValueError。"""
+    """C_ij = 8×bytes / BW × 1000（ms，串行传输时延/单元）。
+
+    bw_bps<=0（探测不可用/回环失真）→ 返回 INF_COST：带宽未知时禁止任何跨端分配，
+    min-cut 自然收敛到全本地（L3 安全形态），而不是让决策循环崩溃（联调实测修复）。
+    """
     if bw_bps <= 0:
-        raise ValueError(f"bw_bps must be > 0, got {bw_bps}")
+        return INF_COST
     return 8.0 * n_bytes / bw_bps * 1000.0
 
 

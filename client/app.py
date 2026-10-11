@@ -23,6 +23,7 @@ import asyncio
 import concurrent.futures
 import queue
 import threading
+import time
 import zlib
 from dataclasses import dataclass, field
 
@@ -61,7 +62,7 @@ from client.router.action_rules import ActionRules
 from client.router.branch_router import BranchRouter
 from client.router.pose_smoothing import CrossfadeBuffer, EmaSmoother
 from client.router.sentence_dispatcher import SentenceDispatcher
-from client.ui.server import KIND_SKELETON, UiEventBus, UIServer
+from client.ui.server import KIND_SKELETON, KIND_THUMBNAIL, UiEventBus, UIServer
 
 log = get_logger("client.app")
 
@@ -314,11 +315,19 @@ class ClientApp:
     # ------------------------------------------------------------------ 泵线程
 
     def _pose_main(self) -> None:
+        last_thumb: tuple[int, float] | None = None  # (frame_seq, monotonic)；≈10fps 节流
         while not self._thread_stop.is_set():
             try:
                 f = self.camera.read_latest()
                 if f is not None:
                     self.router.feed_frame(f)
+                    now = time.perf_counter()
+                    if last_thumb is None or (
+                        f.frame_seq != last_thumb[0] and now - last_thumb[1] >= 0.1
+                    ):
+                        # 0x02 缩略图：真实摄像头画面 → 面试者 UI #thumb 图层（骨架叠加其上）
+                        self._bus.publish_binary(KIND_THUMBNAIL, f.jpeg)
+                        last_thumb = (f.frame_seq, now)
             except Exception:  # noqa: BLE001
                 log.exception("pose feed failed")
             self._thread_stop.wait(1.0 / 30.0)

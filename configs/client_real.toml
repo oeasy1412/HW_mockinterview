@@ -1,0 +1,69 @@
+# client_real.toml —— 真摄像头 + 真麦克风档（本机假装弱PC时用这个看实时效果）
+# 差异仅 [camera]/[mic] 的 device；其余与 client_weak.toml 同构。
+# 摄像头 0/1 均实测可开（本机探测）；麦克风 1 = "Microphone (High Definition Audio)"（实测枚举）。
+# 若画面不是你想的机位：把 [camera] device 换成 1；若没声音：[mic] device 换 0（Sound Mapper）。
+
+[client]
+session_label = "real-cam-mic"
+
+[camera]
+device = 0
+width = 640
+height = 480
+fps = 30
+jpeg_quality = 70
+
+[mic]
+device = 1              # 真麦克风（枚举索引 1）；0 = Microsoft Sound Mapper
+# wav = 不需要（真设备模式不读 wav）
+
+[link]
+url = "ws://127.0.0.1:9000/ws"
+audio_codec = "opus-24k"
+uplink_bucket_mbps = 0.0
+
+[ui]
+host = "127.0.0.1"
+port = 8800
+
+# 初始 placement 沿用 L1（server c1@15fps 320x240 / asr server paraformer / score server laya）
+# 弱网/切换实验由控制台 FORCE_TIER / INJECT_WEAK_NET 驱动，见基础架构第5章
+[placement]
+epoch = 1
+tier = "L3"
+reason = "EV_PERIODIC"
+origin_ts_ms = 0.0
+
+[placement.assignments.pose]
+side = "client"
+tier = "c1"
+[placement.assignments.pose.params]
+fps = 30
+preset = "640x480"
+
+[placement.assignments.asr]
+side = "client"
+tier = "zipformer-zh-14M-int8"
+
+[placement.assignments.score]
+side = "client"
+tier = "rubric"
+
+[control]
+control_url = "ws://127.0.0.1:9300"
+telemetry_url = "ws://127.0.0.1:9301"
+tick_ms = 100
+eval_period_s = 5.0
+ack_timeout_ms = 2000.0
+cooldown_s = 10.0
+failback_cooldown_s = 30.0
+heartbeat_timeout_s = 3.0
+probe_max_burst_bytes = 1048576
+
+[control.thresholds]
+bw_l0_down = 6.5
+bw_l0_up = 8.0
+bw_l1_down = 1.2
+bw_l1_up = 4.0
+bw_l2_down = 0.15
+bw_l2_up = 0.5
