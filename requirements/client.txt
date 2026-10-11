@@ -1,0 +1,17 @@
+-r base.txt
+# 姿态
+opencv-contrib-python==4.11.0.86  # 禁 opencv-python：双装共享 cv2/ 目录，卸载互删（smoke 坑#4）
+mediapipe==0.10.21                # 1.1.0 已移除 mp.solutions，勿升（smoke 坑#1）
+# 语音
+sherpa-onnx==1.13.8               # 不自带 numpy，由 base 提供（smoke 坑#3）
+sounddevice==0.5.6                # 麦克风采播（仅客户端）
+silero-vad==6.2.3                 # VAD 断句；onnxruntime 由其自带依赖解析
+# 评分
+laya==0.4.2
+torch==2.14.1                     # CPU 轮子；laya 0.4.2 冒烟实测组合（~200MB）
+transformers==5.19.0              # smoke 实测与 laya 0.4.2 兼容
+huggingface_hub==2.2.0
+# 编解码与宿主
+av==18.1.0                        # Opus（自带 FFmpeg DLL 免手工 DLL；19.x 要求 Py>=3.12）
+fastapi==0.143.0
+uvicorn==0.54.0                   # 面试者 UI :8800 托管

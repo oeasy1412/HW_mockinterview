@@ -1,0 +1,16 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+
+# 本机产物（体积/许可，不入库）
+.pipcache/
+.tmp/
+wheels/
+experiments/results/
+*.log
+
+# 模型目录整目录忽略，但 manifest.json 必须入库
+models/*
+!models/manifest.json

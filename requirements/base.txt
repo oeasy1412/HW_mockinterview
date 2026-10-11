@@ -1,0 +1,7 @@
+# 双端共享运行时。Python 3.11.x；全部走 wheel。
+--only-binary=:all:
+numpy==1.26.4            # 锁定：mediapipe 0.10.21 与 numpy>=2 冲突（smoke 实测），勿升
+pydantic==2.14.0         # schema/配置校验
+websockets==17.2         # 9000/9300/9301 三面 WS 传输
+psutil==7.2.2            # host.* 遥测
+networkx==3.6.1          # min-cut；3.7 起要求 Python>=3.12（PyPI 实查），锁 3.6.1

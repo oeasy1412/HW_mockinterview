@@ -1,0 +1,5 @@
+-r base.txt
+pytest==9.1.1
+pytest-asyncio==1.4.0
+pandas==3.0.6            # 实验分析（>=3.11 线，PyPI 实查）
+matplotlib==3.11.2

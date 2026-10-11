@@ -1,0 +1,14 @@
+[project]
+name = "mockinterview"
+version = "0.1.0"
+description = "流式 AI 模拟面试官：三支路数据面 + 运行时动态切分控制面"
+requires-python = ">=3.11,<3.13"   # 3.13 轮子覆盖不全，禁用（定稿 §4.1）
+
+# 不打包分发（无 build-system）：单仓库双部署，角色由 python -m 入口 + config 决定。
+# import 解析靠 pytest pythonpath 与仓库根运行。
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+asyncio_mode = "auto"          # pytest-asyncio 1.4：异步测试免 @pytest.mark.asyncio
+addopts = "-q"
