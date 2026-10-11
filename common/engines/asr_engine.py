@@ -20,10 +20,9 @@ from common.backends.types import AudioChunk, Transcription
 from common.codec.audio import OpusDecoder
 from common.codec.keypoints import CodecError
 from common.schema.messages import unpack_audio_payload
+from common.schema.placement import ASR_TIER
 from common.util.clock import MonoClock
 
-#: 02 计划 §0 档位串：asr 支路合法 tier。
-ASR_TIERS: tuple[str, ...] = ("paraformer-large-int8", "zipformer-zh-14M-int8")
 
 _SAMPLE_RATE = 16000
 _FEATURE_DIM = 80
@@ -80,7 +79,7 @@ class SherpaRecognizer:
                 provider="cpu",
             )
         else:
-            raise ValueError(f"unknown asr tier: {tier!r}, expected one of {ASR_TIERS}")
+            raise ValueError(f"unknown asr tier: {tier!r}, expected one of {ASR_TIER}")
         return cls(tier, recognizer)
 
 

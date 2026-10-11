@@ -11,6 +11,25 @@ from pydantic import BaseModel, Field, TypeAdapter, model_validator
 from ..schema.placement import Branch
 from ..util.config import ConfigError
 
+# R_bps 上行带宽表（§2.3/§4.5 定稿）——单点真相（B2-04）：monitor.snapshot 的
+# BranchLoad.R_bps 与 rule_shell 的 BUDGET 预算同引此表。params.toml 入库随 Part B
+# profiling 回填（02-xcut F14g），届时迁入参数文件。
+POSE_R_MBPS_SERVER: dict[str, float] = {"c2": 5.5, "c1": 2.1, "c0": 0.6}
+_POSE_R_MBPS_CLIENT_KP = 0.127  # client 关键点上行（c1/c2）
+ASR_R_MBPS_SERVER = 0.024       # Opus 24k 音频上行；本地转写不上行
+
+
+def pose_r_mbps(side: str, tier: str) -> float:
+    """pose 支路上行速率（Mbps）。server 按档位表；client 仅关键点上行（c0=0）。"""
+    if side == "server":
+        return POSE_R_MBPS_SERVER.get(tier, 2.1)
+    return 0.0 if tier == "c0" else _POSE_R_MBPS_CLIENT_KP
+
+
+def asr_r_mbps(side: str) -> float:
+    """asr 支路上行速率（Mbps）：server 收 Opus 音频流；client 本地转写=0。"""
+    return ASR_R_MBPS_SERVER if side == "server" else 0.0
+
 
 class NodeCost(BaseModel):
     L_ms: float = Field(ge=0)

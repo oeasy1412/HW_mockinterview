@@ -16,13 +16,10 @@ TELEMETRY_KINDS: tuple[str, ...] = (
     "placement.changed",
 )  # kind 常量表；SDK 从此 import，不重复定义
 
-_KIND_PATTERN = (
-    r"^(net\.rtt_ms|net\.bw_probe|ws\.backlog_bytes|pose\.fps|pose\.infer_ms"
-    r"|asr\.rtf|score\.infer_ms|host\.cpu_pct|host\.mem_pct|host\.net_bps"
-    r"|placement\.changed|fault\.[a-z0-9_]+)$"
-)  # fault.* 前缀开放（降级梯子/异常计数）
+_KIND_RE = re.compile(
+    "^(?:" + "|".join(map(re.escape, TELEMETRY_KINDS)) + "|fault\\.[a-z0-9_]+)$"
+)  # 由 TELEMETRY_KINDS 单点生成（B2-03①，加 kind 只改 tuple）；fault.* 前缀开放（降级梯子/异常计数）
 
-_KIND_RE = re.compile(_KIND_PATTERN)
 
 
 class TelemetryEvent(BaseModel):
@@ -34,7 +31,7 @@ class TelemetryEvent(BaseModel):
     wall_ts_ms: float  # 墙钟伴随（落盘对齐实验时钟）
     side: Side
     branch: Branch | None = None  # host.*/placement.* 可为 None
-    kind: str = Field(pattern=_KIND_PATTERN)
+    kind: str = Field(pattern=_KIND_RE)
     value: Union[float, dict[str, Any]]
     session_id: str | None = None  # 全程不变（ID 连续性验收口径）
 

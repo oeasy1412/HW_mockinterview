@@ -1,4 +1,16 @@
-"""control schema — 9300 控制面信封：五消息判别联合 + parse/dump。"""
+"""control schema — 9300 控制面信封：五消息判别联合 + parse/dump。
+
+冻结声明（B2-15，02-xcut F7 方案 b）：本模块是**冻结的文档模型，非生产线格式**。
+生产 :9300 线格式为 ad-hoc dict，真相在三处（改线格式以它们为准，勿以本模型为准）：
+1. `server/controlplane/commands.py:42-66`（console_command：包络 {"cmd","req_id",
+   "payload"} 与平铺形双兼容 + 命令中继）；
+2. `control_ws._on_client_msg`（client→server 下行接收分支）；
+3. `control_link._rx_loop` + `decider.on_command`（client 侧接收与执行）。
+已知漂移（本模型与生产不一致处，接线 parse_control 前必须先消解）：
+- SetPlacementMsg.origin_ts_ms 本模型必填，生产缺省 0.0（control_ws 不校验）；
+- 生产另有 hello/state/placement 等事件帧，不在五消息联合内。
+parse_control 生产接线（方案 a）被上述漂移阻塞，明确不做（08 附录 G）。
+"""
 
 from __future__ import annotations
 

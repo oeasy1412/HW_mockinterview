@@ -61,7 +61,7 @@ def build_branch_graph(
     *,
     L_ms: Mapping[str, float] | None = None,  # 节点级 EWMA 覆盖（缺省用 params 值）
     R_ms: Mapping[str, float] | None = None,
-    inf_cost: float = 1e9,
+    inf_cost: float = INF_COST,
 ) -> nx.DiGraph:
     """定稿 §5.2.3 伪码直译：每节点 s→i 容量（forced_local|forbidden_remote→INF，否则 R_i）
     与 i→t 容量（forced_remote|forbidden_local→INF，否则 L_i）；数据边双向各连一条容量 C_ij。

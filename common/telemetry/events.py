@@ -6,12 +6,11 @@ make_event / Ewma / RateWindow，纯函数无 IO。
 kind 适配（schema 冻结的既成约束）：schema kind 正则只放行 11 个固定 kind + `fault.*`
 开放前缀，而计划 §7.1 的控制台审计 kind（decider.state/exec.ack/cmd.received 等）不在
 其中。WIRE_KIND_ALIASES 把计划 kind 映射为合法线上 kind（fault.<snake>），make_event
-对外仍接受计划名——消费端（控制台日志路由）按同一张表反向还原。
+对外仍接受计划名——消费端（控制台日志路由）按 fault.* 别名路由（无反向还原表）。
 """
 
 from __future__ import annotations
 
-import time
 from typing import Any
 
 from common.schema.telemetry import TelemetryEvent
@@ -44,19 +43,16 @@ def make_event(
     *,
     seq: int = 0,
     session_id: str | None = None,
-    clock: MonoClock | None = None,
+    clock: MonoClock,
 ) -> TelemetryEvent:
-    """统一构造：附单调 ts_ms 与墙钟 wall_ts_ms；kind 经别名表映射后按 schema 校验。"""
-    if clock is None:
-        ts_ms = time.perf_counter() * 1000.0
-        wall_ts_ms = time.time() * 1000.0
-    else:
-        ts_ms = clock.now_ms()
-        wall_ts_ms = clock.wall_ms()
+    """统一构造：附单调 ts_ms 与墙钟 wall_ts_ms；kind 经别名表映射后按 schema 校验。
+    clock 必填（B2-03②）：缺省曾退化为裸 perf_counter×1000，与 MonoClock 原点
+    不同，汇聚侧按新鲜度过滤会误判——潜伏错误提前到构造期 TypeError。
+    """
     return TelemetryEvent(
         seq=seq,
-        ts_ms=ts_ms,
-        wall_ts_ms=wall_ts_ms,
+        ts_ms=clock.now_ms(),
+        wall_ts_ms=clock.wall_ms(),
         side=side,  # type: ignore[argtype]
         branch=branch,  # type: ignore[argtype]
         kind=wire_kind(kind),

@@ -4,7 +4,8 @@
   {"cmd": "...", "req_id": "...", "payload": {...}}    # payload 字段 = schema 规范字段
 响应：{"resp": "ok"|"err", "req_id": ..., "payload": {...}}；ACK 里 applied_ms 记录切分时延。
 
-INJECT_WEAK_NET 语义（执行器适配层）：rate_mbps<=0 → WeakNetShaper.clear()（显式清除）；
+INJECT_WEAK_NET 语义（执行器适配层）：rate_mbps<=0 → shaper.clear()（0=显式清除，
+全执行体归一口径，B2-01③）；
 ttl_s>0 = 到期自动清除定时器；ttl_s<=0 且 rate>0 = 保持到下一条命令。
 注意 net_lag200 纯延迟档：schema/执行器把 rate 0 视作清除 → 用 1000Mbps 中性桶
 （45KB 帧在 1Gbps 下等待 ≈0.36ms，物理等价不限速）+ latency 表达。

@@ -1,7 +1,10 @@
-"""异步发送闸门（D7：RateLimiter / WeakNetShaper 签名按 04 计划 E4.1/E4.2）。
+"""弱网整形（D7 修订，08 附录 E1：RateLimiter 死类已删——生产零调用）。
 
 铁律：实例只允许挂数据面 :9000（挂载点由调用方先过 assert_media_only）。
-WeakNetShaper 另带 WS 积压记账（01 T7 监测信号 3：note_enqueued/note_flushed）。
+WeakNetShaper 是参考实现——当前生产整形 = client.app._LinkShaper（令牌桶直挂
+DataPlaneLink，set_profile 内 assert_media_only 运行时守卫）；本类保留
+latency/jitter/loss 注入语义供弱网实验接线复用，另带 WS 积压记账
+（01 T7 监测信号 3：note_enqueued/note_flushed）。
 """
 
 from __future__ import annotations
@@ -34,55 +37,12 @@ async def _drain(
         remaining -= chunk
 
 
-class RateLimiter:
-    """挂数据面 :9000 的发送路径。9300/9301 永不实例化本类——check_env 静态断言（E5.1 第6项）。"""
-
-    def __init__(
-        self,
-        *,
-        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
-        clock: Callable[[], float] = time.monotonic,
-    ) -> None:
-        self._sleep = sleep
-        self._clock = clock
-        self._bucket: TokenBucket | None = None  # None = 不限速
-        self._rate_mbps: float | None = None
-        self._sent_bytes = 0
-        self._token_wait_ms_cum = 0.0
-
-    def set_profile(self, rate_mbps: float | None) -> None:
-        """None=不限速；0=完全阻断。"""
-        if rate_mbps is None:
-            self._bucket = None
-            self._rate_mbps = None
-        else:
-            self._bucket = TokenBucket(rate_mbps * 1e6, clock=self._clock)
-            self._rate_mbps = rate_mbps
-
-    async def wait(self, n_bytes: int) -> None:
-        """acquire_wait + asyncio.sleep 循环（按容量分块；单次 sleep ≤0.1s）。"""
-        if n_bytes <= 0:
-            return
-        if self._bucket is None:
-            self._sent_bytes += n_bytes
-            return
-        wait_ms: list[float] = []
-        await _drain(self._bucket, n_bytes, sleep=self._sleep, wait_ms=wait_ms)
-        self._sent_bytes += n_bytes
-        self._token_wait_ms_cum += sum(wait_ms)
-
-    def stats(self) -> dict:
-        return {
-            "sent_bytes": self._sent_bytes,
-            "token_wait_ms_cum": self._token_wait_ms_cum,
-            "rate_mbps": self._rate_mbps,
-        }
-
-
 class WeakNetShaper:
-    """client 数据面发送唯一入口（EXT-6）的装饰器；server 侧下行同款可选。
-    串行化发送：令牌桶 acquire → 丢包判定 → asyncio.sleep(latency±jitter) → ws_send。
-    队头阻塞是有意为之（串行链路物理近似）。丢包/积压计数进 stats。"""
+    """参考实现（B2-01②，生产整形 = client.app._LinkShaper）：数据面发送装饰器，
+    server 侧下行同款可选。串行化发送：令牌桶 acquire → 丢包判定 →
+    asyncio.sleep(latency±jitter) → ws_send。队头阻塞是有意为之（串行链路物理
+    近似）。丢包/积压计数进 stats；latency/jitter/loss 注入语义是保留价值
+    （_LinkShaper 仅落实速率档）。"""
 
     def __init__(
         self,
@@ -119,8 +79,17 @@ class WeakNetShaper:
         latency_direction: Literal["up", "down", "both"] = "both",
     ) -> None:
         """INJECT_WEAK_NET 执行体：rate 只限上行（本路径即上行；both 同 up），
-        latency 上下行都加（down 档在本路径不生效，由对端 shaper 承担）。"""
-        self._bucket = TokenBucket(rate_mbps * 1e6, clock=self._clock) if rate_mbps else None
+        latency 上下行都加（down 档在本路径不生效，由对端 shaper 承担）。
+        0 语义归一（B2-01③，与执行器 rate<=0 → clear 同一口径）：
+        None/0/负值 = 清除限速（0=完全阻断语义随 RateLimiter 删除作废）。
+        bucket 已存在时复用 set_rate（P2-9：连续改档不回满突发）。"""
+        if rate_mbps is not None and rate_mbps > 0:
+            if self._bucket is not None:
+                self._bucket.set_rate(rate_mbps * 1e6)
+            else:
+                self._bucket = TokenBucket(rate_mbps * 1e6, clock=self._clock)
+        else:
+            self._bucket = None
         self._latency_ms = latency_ms
         self._jitter_ms = jitter_ms
         self._loss_pct = loss_pct

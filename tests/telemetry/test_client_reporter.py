@@ -124,10 +124,11 @@ def test_host_stats_emits_three_kinds() -> None:
             return _FakeIO(1000 * self.n, 2000 * self.n)
 
     ps = _FakePsutil()
-    hs = HostStats(tc, period_s=0.01, psutil_mod=ps)
+    clock = _StepClock()
+    hs = HostStats(tc, period_s=0.01, psutil_mod=ps, clock=clock)
     hs.sample_once()  # 基准：记录 _last_io/_last_t
     ps.net_io_counters = lambda: _FakeIO(1000 + 1500, 2000 + 2500)  # 1s 内 +4000B
-    hs._last_t -= 1.0  # 模拟 1s 前采样
+    clock.ms += 1000.0  # 模拟 1s 前采样（HostStats 时基 ms，F12/B2-03④；§6 登记）
     hs.sample_once()
     evs = tc._drain_outq()
     kinds = sorted(e.kind for e in evs)

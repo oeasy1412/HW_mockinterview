@@ -55,10 +55,13 @@ HEAVY = {"server": ["sherpa-onnx", "laya"],
 HEAVY_IMPORT = {"sherpa-onnx": "sherpa_onnx", "sounddevice": "sounddevice",
                 "pynput": "pynput", "mediapipe": "mediapipe", "laya": "laya"}
 IMPORT_NAME = {**CORE_PINNED, **HEAVY_IMPORT}
-# ratelimit 白名单静态扫描的允许清单（E5.1 第6项；唯一业务调用点 = INJECT_WEAK_NET handler）
+# ratelimit 白名单静态扫描（E5.1 第6项，B2-01⑥ 收窄）：gate 类（RateLimiter 已删、
+# WeakNetShaper 降为参考实现）只许存在于 common/ratelimit 本体与 tests；生产整形
+# 单点 = client.app._LinkShaper（仅用 TokenBucket，不触 gate 类），运行时另有
+# _LinkShaper.set_profile 的 assert_media_only 守卫兜底。executor.py 死 import 已删，
+# 不再白名单。
 RL_ALLOWED = (re.compile(r"^common[/\\]ratelimit[/\\]"),
               re.compile(r"^tests[/\\]"),
-              re.compile(r"^client[/\\]control[/\\]executor\.py$"),
               re.compile(r"^scripts[/\\]check_env\.py$"))
 RL_CLASS_RE = re.compile(r"\b(RateLimiter|WeakNetShaper)\b")
 
@@ -272,7 +275,8 @@ def check_6_ratelimit_whitelist(c: Checker) -> None:
         if "common.ratelimit" in text and RL_CLASS_RE.search(text):
             offenders.append(rel)
     if offenders:
-        problems.append(f"ratelimit 越界 import（只许 client/control/executor.py）: "
+        problems.append(f"ratelimit 越界引用 gate 类（只许 common/ratelimit 与 tests；"
+                        f"生产整形走 client.app._LinkShaper/TokenBucket）: "
                         f"{', '.join(offenders)}")
     if problems:
         c.add("FAIL", 6, "ratelimit whitelist: " + "; ".join(problems))

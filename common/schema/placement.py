@@ -26,11 +26,20 @@ class Reason(str, Enum):
     EV_MANUAL = "EV_MANUAL"  # 控制台手动 SET_PLACEMENT
     EV_FORCE = "EV_FORCE"  # FORCE_TIER 生效产生的 placement
     EV_FAILBACK = "EV_FAILBACK"  # 执行器自切 L3
+    EV_BACKLOG = "EV_BACKLOG"  # 数据面发送积压（抢占信号；B2-04 枚举收编表外 id）
+    EV_RTT_DOWN = "EV_RTT_DOWN"  # RTT 恢复（EventRules 恢复沿）
+    EV_DEV_RECOVER = "EV_DEV_RECOVER"  # 弱PC 效果信号恢复（patch reason 取基名，branch 走遥测）
 
 
 POSE_TIER = ("c0", "c1", "c2")
 ASR_TIER = ("paraformer-large-int8", "zipformer-zh-14M-int8")  # 锁定档位串
 SCORE_TIER = ("laya-322M", "rubric")
+# side→tier 唯一合法组合（C1/C2/C5 校验器、l3_failback 与 client rule_shell 的共同
+# 引用点）。序位由上方锁定元组决定，消费方一律引名，勿再手写字面量。
+ASR_CLIENT_TIER = ASR_TIER[1]
+ASR_SERVER_TIER = ASR_TIER[0]
+SCORE_CLIENT_TIER = SCORE_TIER[1]
+SCORE_SERVER_TIER = SCORE_TIER[0]
 
 _BRANCH_TIERS: dict[str, tuple[str, ...]] = {
     "pose": POSE_TIER,
@@ -74,16 +83,16 @@ class PlacementConfig(BaseModel):
                     f"legal: {_BRANCH_TIERS[branch]}"
                 )
         asr = self.assignments["asr"]
-        # ③ C1: asr.side=client ⟹ tier=zipformer-zh-14M-int8（弱PC paraformer RTF 临界，禁用组合）
-        if asr.side == "client" and asr.tier != "zipformer-zh-14M-int8":
-            raise ValueError("C1: asr on client requires tier='zipformer-zh-14M-int8'")
-        # ④ C2: asr.side=server ⟹ tier=paraformer-large-int8
-        if asr.side == "server" and asr.tier != "paraformer-large-int8":
-            raise ValueError("C2: asr on server requires tier='paraformer-large-int8'")
+        # ③ C1: asr.side=client ⟹ tier=ASR_CLIENT_TIER（弱PC paraformer RTF 临界，禁用组合）
+        if asr.side == "client" and asr.tier != ASR_CLIENT_TIER:
+            raise ValueError(f"C1: asr on client requires tier='{ASR_CLIENT_TIER}'")
+        # ④ C2: asr.side=server ⟹ tier=ASR_SERVER_TIER
+        if asr.side == "server" and asr.tier != ASR_SERVER_TIER:
+            raise ValueError(f"C2: asr on server requires tier='{ASR_SERVER_TIER}'")
         score = self.assignments["score"]
-        # ⑤ C5: score.tier=rubric ⟹ score.side=client（L3 兜底恒全本地）
-        if score.tier == "rubric" and score.side != "client":
-            raise ValueError("C5: score tier='rubric' requires side='client'")
+        # ⑤ C5: score.tier=SCORE_CLIENT_TIER ⟹ score.side=client（L3 兜底恒全本地）
+        if score.tier == SCORE_CLIENT_TIER and score.side != "client":
+            raise ValueError(f"C5: score tier='{SCORE_CLIENT_TIER}' requires side='client'")
         pose = self.assignments["pose"]
         fps = pose.params.get("fps")
         if "fps" in pose.params:
@@ -169,8 +178,8 @@ def l3_failback_placement(
             "pose": Assignment(
                 side="client", tier=pose_tier, params={"fps": 30, "preset": "640x480"}
             ),
-            "asr": Assignment(side="client", tier="zipformer-zh-14M-int8"),
-            "score": Assignment(side="client", tier="rubric"),
+            "asr": Assignment(side="client", tier=ASR_CLIENT_TIER),
+            "score": Assignment(side="client", tier=SCORE_CLIENT_TIER),
         },
         reason=Reason.EV_FAILBACK,
         origin_ts_ms=origin_ts_ms,

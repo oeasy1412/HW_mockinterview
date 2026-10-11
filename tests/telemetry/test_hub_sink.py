@@ -9,6 +9,7 @@ import pytest
 
 from common.schema.telemetry import TelemetryEvent
 from common.telemetry import make_event
+from tests.conftest import FakeClock
 from server.telemetry_sink import (
     SUMMARY_COLUMNS,
     JsonlWriter,
@@ -19,7 +20,7 @@ from server.telemetry_sink import (
 
 
 def _ev(kind: str, value, seq: int = 0) -> TelemetryEvent:
-    return make_event("client", kind, value, seq=seq)
+    return make_event("client", kind, value, seq=seq, clock=FakeClock())  # clock 必填（B2-03②）
 
 
 async def test_hub_fanout_two_subscribers() -> None:
@@ -111,7 +112,8 @@ def test_summary_columns_frozen(tmp_path) -> None:
 def test_summary_synthetic_p50_p95(tmp_path) -> None:
     agg = SummaryAggregator(tmp_path, window_s=30.0)
     for i, ms in enumerate([10, 20, 30, 40, 100, 200, 300, 400, 500, 600]):
-        agg.on_event(make_event("client", "net.rtt_ms", {"rtt_ctrl_ms": float(ms)}, seq=i))
+        agg.on_event(make_event("client", "net.rtt_ms", {"rtt_ctrl_ms": float(ms)},
+                                seq=i, clock=FakeClock()))
     agg.close()  # Windows 句柄必须释放，否则 tmp 清理失败
 
 

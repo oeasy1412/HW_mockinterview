@@ -118,7 +118,11 @@ class ASRBackendContract:
 
 
 class ScoreBackendContract:
-    """评分后端契约。"""
+    """评分后端契约。
+
+    P2-14：累积语义不在契约内——stub 句缓冲跨 score() 累积、真实引擎单句独立；
+    单句恰一次 score() 调用由 SentenceDispatcher 保证，路由器不得依赖累积行为。
+    """
 
     def make_backend(self) -> Any:
         raise NotImplementedError
@@ -127,6 +131,7 @@ class ScoreBackendContract:
         be = self.make_backend()
         r = be.score("我先做一个自我介绍，然后讲项目。", "q-self-intro")
         assert any(k in r.choice for k in ("自我介绍", "项目"))
+        assert r.sentence_id == 0  # 恒 0，dispatcher 盖章（D6）
 
     def test_off_topic_flag(self) -> None:
         be = self.make_backend()

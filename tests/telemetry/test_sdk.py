@@ -82,10 +82,18 @@ def test_make_event_roundtrip() -> None:
 
 
 def test_make_event_kind_alias_and_reject() -> None:
-    ev = make_event("server", "decider.state", {"from": "STABLE", "to": "EVALUATING"})
+    ev = make_event("server", "decider.state", {"from": "STABLE", "to": "EVALUATING"},
+                    clock=_Clock())
     assert ev.kind == "fault.decider_state"  # schema 冻结别名适配
     with pytest.raises(ValueError):
-        make_event("server", "bogus.kind", 1.0)
+        make_event("server", "bogus.kind", 1.0, clock=_Clock())
+
+
+def test_make_event_clock_required() -> None:
+    """B2-03②：缺 clock → 构造期 TypeError（裸 perf_counter 缺省分支已删，
+    与 MonoClock 原点不同的静默错值不再可能）。"""
+    with pytest.raises(TypeError):
+        make_event("client", "net.rtt_ms", {"rtt_ctrl_ms": 1.0})  # type: ignore[call-arg]
 
 
 def test_wire_kind_table() -> None:

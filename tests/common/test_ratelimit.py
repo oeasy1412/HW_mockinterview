@@ -9,7 +9,6 @@ import pytest
 from common.ratelimit import (
     EXEMPT_PORTS,
     RatelimitPolicyError,
-    RateLimiter,
     TokenBucket,
     WeakNetShaper,
     assert_exempt,
@@ -102,60 +101,10 @@ def test_default_burst_50ms() -> None:
     assert bucket.capacity_bytes == pytest.approx(50_000.0)
 
 
-# ---- RateLimiter（D7：set_profile/wait/stats） ----
+# ---- 事件循环直跑（WeakNetShaper 异步 send；RateLimiter 用例随类删除，§6 登记） ----
 
 def _run(coro):
     return asyncio.run(coro)
-
-
-def test_limiter_unlimited_passthrough() -> None:
-    sleeps: list[float] = []
-
-    async def fake_sleep(s: float) -> None:
-        sleeps.append(s)
-
-    lim = RateLimiter(sleep=fake_sleep, clock=FakeClock())
-    _run(lim.wait(45_600))
-    assert sleeps == []
-    assert lim.stats() == {"sent_bytes": 45_600, "token_wait_ms_cum": 0.0, "rate_mbps": None}
-
-
-def test_limiter_1mbp_paces_1mb() -> None:
-    """04 E4.1 口径：1Mbps 下 1MB ≈8s（±10%），全部由 fake sleep 记录，零真实等待。"""
-    clock = FakeClock()
-    sleeps: list[float] = []
-
-    async def fake_sleep(s: float) -> None:
-        sleeps.append(s)
-        clock.advance(s)
-
-    lim = RateLimiter(sleep=fake_sleep, clock=clock)
-    lim.set_profile(1.0)
-    _run(lim.wait(1_000_000))
-    total = sum(sleeps)
-    # 1MB @ 125KB/s ≈ 8s；burst 缺省 max(1500, 6250)=6250 抵扣
-    assert 7.2 <= total <= 8.8
-    assert all(0 < s <= 0.1 + 1e-9 for s in sleeps)  # 单次 ≤0.1s
-    stats = lim.stats()
-    assert stats["sent_bytes"] == 1_000_000
-    assert stats["rate_mbps"] == 1.0
-    assert stats["token_wait_ms_cum"] == pytest.approx(total * 1000, rel=0.01)
-
-
-def test_limiter_profile_none_recovers_and_zero_blocks() -> None:
-    sleeps: list[float] = []
-
-    async def fake_sleep(s: float) -> None:
-        sleeps.append(s)
-
-    clock = FakeClock()
-    lim = RateLimiter(sleep=fake_sleep, clock=clock)
-    lim.set_profile(0.0)  # 完全阻断档：桶速率 0，wait 将无限期阻塞（不在测试内等待）
-    assert lim.stats()["rate_mbps"] == 0.0
-    lim.set_profile(None)  # 恢复不限速
-    _run(lim.wait(100))
-    assert sleeps == []
-    assert lim.stats()["sent_bytes"] == 100
 
 
 # ---- WeakNetShaper（D7：set_profile/clear/send/stats + 积压记账） ----
@@ -215,6 +164,40 @@ def test_shaper_rate_limits_via_bucket() -> None:
     total = sum(sleeps)
     assert 0.3 <= total <= 0.42
     assert shaper.stats()["sent_bytes"] == 45_600
+
+
+def test_shaper_zero_rate_clears_like_none() -> None:
+    """B2-01③ 0 语义归一：set_profile(0)=清除限速（与执行器 rate<=0→clear 同一口径），
+    None 同义；旧 RateLimiter 的 0=完全阻断语义已随类删除（D7 修订）。"""
+    shaper, sleeps, _ = _shaper()
+
+    async def fake_send(data: bytes) -> None:
+        pass
+
+    shaper.set_profile(rate_mbps=1.0)
+    shaper.set_profile(rate_mbps=0.0)  # 0 → 清桶直通（阻断语义不存在）
+    _run(shaper.send(fake_send, b"x" * 500_000))
+    assert sleeps == []  # 0=清除：不限速不阻断
+    shaper.set_profile(rate_mbps=1.0)
+    shaper.set_profile(rate_mbps=None)  # None 同义
+    _run(shaper.send(fake_send, b"y" * 500_000))
+    assert sleeps == []
+
+
+def test_shaper_set_profile_reuses_bucket_no_burst_refill() -> None:
+    """B2-01④/P2-9：同档重复刷新（TTL 续期场景）走 bucket.set_rate——突发不回满；
+    修复前每次 set_profile 新建桶，周期性回满突发（连续限速突跳）。"""
+    shaper, sleeps, _ = _shaper()
+
+    async def fake_send(data: bytes) -> None:
+        pass
+
+    shaper.set_profile(rate_mbps=1.0)  # burst 缺省 max(1500, 6250B) = 6250B
+    _run(shaper.send(fake_send, b"a" * 6250))  # 突发一次性清空
+    assert sleeps == []
+    shaper.set_profile(rate_mbps=1.0)  # 同档刷新：set_rate 复用桶，令牌不回满
+    _run(shaper.send(fake_send, b"b" * 100))
+    assert len(sleeps) == 1  # 桶空需等待 ≈0.1ms：证明突发未被刷新回满
 
 
 def test_shaper_clear_restores_passthrough() -> None:
