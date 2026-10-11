@@ -9,6 +9,7 @@ from client.control.rule_shell import (
 )
 from common.costmodel.solver import BranchLoad, MonitorSnapshot
 from common.schema.placement import Assignment, PlacementConfig, Reason
+from client.control.events import Thresholds
 
 
 def _snap(bw: float = 10.0, backlog: int = 0) -> MonitorSnapshot:
@@ -158,7 +159,7 @@ def test_budget_cascades_to_score_then_asr() -> None:
 @pytest.mark.parametrize("bw,expect", [(8.1, "L0"), (8.0, "L1"), (4.1, "L1"),
                                        (4.0, "L2"), (0.51, "L2"), (0.5, "L3"), (0.1, "L3")])
 def test_tier_by_band_boundaries(bw: float, expect: str) -> None:
-    assert tier_by_band(bw) == expect
+    assert tier_by_band(bw, Thresholds()) == expect
 
 
 def test_tier_assignments_l3_all_local() -> None:

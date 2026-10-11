@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 from websockets.http11 import Headers, Request, Response
 from websockets.asyncio.server import ServerConnection, serve
 from websockets.exceptions import ConnectionClosed
@@ -30,13 +31,19 @@ _JS_TYPE = "application/javascript"
 class UiEventBus:
     """asyncio 原生 fan-out 广播：publish 一次投递到每个订阅者的有界队列。
 
-    队列满（64）时丢最旧帧再入队——骨架/缩略图高频流允许丢帧；慢订阅者永远
-    不阻塞发布者。仅限事件循环线程调用（线程侧生产方经 loop.call_soon_threadsafe）。
+    B2-05 线程安全桥：bus 常在 loop 外构造（ClientApp.__init__），首个 loop 线程
+    publish 时惰性钉死 _loop/_loop_thread（对齐 TelemetryHub P0-D 先例）；此后
+    非 loop 线程的 publish/publish_binary 经 call_soon_threadsafe 回 loop 线程投递
+    —— _offer/_subs 恒在 loop 线程跑，消除跨线程 put_nowait 不写 self-pipe 的
+    丢唤醒与集合竞态。五处调用方（pose-pump/audio-pump/FSM/link-loop/ticker）
+    零改动。绑定前无 loop 上下文的裸调用（脚本/测试直投）保持直投语义。
     """
 
     def __init__(self, queue_max: int = SUBSCRIBER_QUEUE_MAX) -> None:
         self._subs: set[asyncio.Queue[str | bytes]] = set()
         self._queue_max = queue_max
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._loop_thread: int | None = None
 
     @property
     def subscriber_count(self) -> int:
@@ -53,13 +60,34 @@ class UiEventBus:
 
     def publish(self, event: dict) -> None:
         """JSON 事件 → 文本帧广播。"""
-        self._offer(json.dumps(event, ensure_ascii=False, separators=(",", ":")))
+        self._dispatch(json.dumps(event, ensure_ascii=False, separators=(",", ":")))
 
     def publish_binary(self, kind: int, payload: bytes) -> None:
         """二进制帧广播：1B kind + payload。"""
         if not 0 <= kind <= 0xFF:
             raise ValueError(f"binary kind must fit u8, got {kind}")
-        self._offer(bytes((kind,)) + bytes(payload))
+        self._dispatch(bytes((kind,)) + bytes(payload))
+
+    def _bind_loop(self) -> None:
+        """惰性绑定所属 loop：首个 loop 线程 publish 钉死（构造方可能在 loop 外）。"""
+        if self._loop is None:
+            try:
+                loop = asyncio.get_running_loop()
+            except RuntimeError:
+                return  # 无 loop 上下文：纯同步使用（直投语义）
+            self._loop = loop
+            self._loop_thread = threading.get_ident()
+
+    def _dispatch(self, frame: str | bytes) -> None:
+        """loop 线程直投（快路径不变）；跨线程经 call_soon_threadsafe 桥接。"""
+        self._bind_loop()
+        if self._loop is not None and threading.get_ident() != self._loop_thread:
+            try:
+                self._loop.call_soon_threadsafe(self._offer, frame)
+            except RuntimeError:
+                self._offer(frame)  # loop 已退出（装配收尾竞态）：语义同修复前
+            return
+        self._offer(frame)
 
     def _offer(self, frame: str | bytes) -> None:
         for q in tuple(self._subs):

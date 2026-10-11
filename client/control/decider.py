@@ -7,7 +7,7 @@ FORCE/手动（转移 #3/#8/#15/#20/#24）旁路迟滞与冷却；min-cut 内核
 
 from __future__ import annotations
 
-from typing import Any, Callable, Iterable
+from typing import Any, Callable, Iterable, Protocol
 
 from pydantic import BaseModel
 
@@ -18,15 +18,49 @@ from common.schema.placement import (
 from common.telemetry import wire_kind
 from common.util.clock import MonoClock
 from .events import EventRules, SignalSample, Thresholds
-from .monitor import SignalHub
 from .rule_shell import apply as shell_apply
-from .rule_shell import tier_assignments, tier_by_band
+from .rule_shell import ASR_CLIENT_TIER, ASR_SERVER_TIER, tier_assignments, tier_by_band
 
 STATES = ("STABLE", "EVALUATING", "SWITCHING", "COOLDOWN", "FAILBACK")
 
 
+class SignalView(Protocol):
+    """FSM 对信号源的最小冻结接口（B2-07；实现者 = SignalHub，测试合成 _Hub duck 兼容）。
+
+    成员 = DecisionFSM 实际消费面（step + _sample）；新增信号先扩此协议再进 FSM。
+    """
+
+    @property
+    def heartbeat_dead(self) -> bool: ...
+
+    @property
+    def heartbeat_alive(self) -> bool: ...
+
+    def rtt_ewma(self) -> float | None: ...
+
+    def bw_effective(self) -> float | None: ...
+
+    def fps(self) -> float | None: ...
+
+    def rtf(self) -> tuple[float | None, float | None]: ...
+
+    def laya(self) -> tuple[float | None, int, int]: ...
+
+    def backlog(self) -> tuple[int, int] | None: ...
+
+    def server_pose_ms(self) -> float | None: ...
+
+    def server_score_ms(self) -> float | None: ...
+
+    def server_backlog_bytes(self) -> int | None: ...
+
+    def snapshot(self) -> MonitorSnapshot: ...
+
+    def maybe_emit_rtt(self, now_ms: float) -> None: ...
+
+
 class DecisionConfig(BaseModel):
-    """toml [controlplane] 直映射。"""
+    """toml [control] 直映射（B2-04 更名：server.toml [controlplane] 死表已删）。"""
 
     tick_ms: int = 100
     eval_period_s: float = 5.0
@@ -42,7 +76,7 @@ def diff_placement(cur: PlacementConfig, cand: PlacementConfig) -> dict[Branch, 
 
 
 class DecisionFSM:
-    def __init__(self, signals: SignalHub, rules: EventRules,
+    def __init__(self, signals: SignalView, rules: EventRules,
                  solve: Callable[[MonitorSnapshot], MinCutSolution],
                  emit_patch: Callable[[PlacementConfig], Any],
                  cfg: DecisionConfig, *,
@@ -125,8 +159,7 @@ class DecisionFSM:
 
     def step(self) -> None:
         now_ms = self._now_ms()
-        if hasattr(self.signals, "maybe_emit_rtt"):
-            self.signals.maybe_emit_rtt(now_ms)
+        self.signals.maybe_emit_rtt(now_ms)  # 接口由 SignalView Protocol 保证（B2-07）
         if self.forced_until_ms is not None and now_ms >= self.forced_until_ms:
             self.forced_until_ms = None
             self.pending_eval = self.pending_eval or "EV_PERIODIC"  # D5：ttl 到期触发评估
@@ -176,28 +209,20 @@ class DecisionFSM:
         self._emit_patch(diff, reason)  # 转移 #6
         self.pending_eval = None
 
-    #: 事件表外 id（EventRules 的恢复/积压沿）→ 冻结 Reason 枚举的最近合法档。
-    #: common/schema 的 Reason 不含 EV_RTT_DOWN/EV_BACKLOG/EV_DEV_RECOVER，直接
-    #: Reason(reason) 会 ValueError 打断决策循环（联调发现的组件缝，装配报告记录）。
-    _REASON_FALLBACK = {
-        "EV_BACKLOG": Reason.EV_BW_DOWN,           # 积压过载 → 降档口径
-        "EV_RTT_DOWN": Reason.EV_BW_UP,            # 恢复类 → 升档口径
-        "EV_DEV_RECOVER:pose": Reason.EV_BW_UP,
-        "EV_DEV_RECOVER:asr": Reason.EV_BW_UP,
-        "EV_DEV_RECOVER:score": Reason.EV_BW_UP,
-    }
-
     @classmethod
     def _reason_of(cls, reason: str) -> Reason:
+        """事件 id → Reason 枚举。B2-04：表外 id（EV_BACKLOG/EV_RTT_DOWN/EV_DEV_RECOVER）
+        已收编进 Reason；":branch" 后缀取基名（branch 维度走遥测，不进 patch.reason）。"""
+        base = reason.split(":", 1)[0]
         try:
-            return Reason(reason)
+            return Reason(base)
         except ValueError:
-            return cls._REASON_FALLBACK.get(reason, Reason.EV_PERIODIC)
+            return Reason.EV_PERIODIC  # 不可达兜底：PRIORITY 基名 ⊆ 枚举由 test_config_truth 钉死
 
     def _materialize(self, sol: MinCutSolution, snap: MonitorSnapshot,
                      reason: str) -> PlacementConfig:
         """调用点③：side←sol；pose tier 按 BW 频带；asr/score tier 由 side 经 C1/C2/C5。"""
-        band = tier_by_band(snap.bw_ewma_mbps)
+        band = tier_by_band(snap.bw_ewma_mbps, self.cfg.thresholds)
         pose_tier = {"L0": "c2", "L1": "c1", "L2": "c1", "L3": "c0"}[band]
         pose_side = sol.branches["pose"].side
         params: dict = {"fps": 15 if pose_side == "server" else 30}
@@ -206,8 +231,8 @@ class DecisionFSM:
         asg = {
             "pose": Assignment(side=pose_side, tier=pose_tier, params=params),
             "asr": Assignment(side=sol.branches["asr"].side,
-                              tier="zipformer-zh-14M-int8" if sol.branches["asr"].side == "client"
-                              else "paraformer-large-int8"),
+                              tier=ASR_CLIENT_TIER if sol.branches["asr"].side == "client"
+                              else ASR_SERVER_TIER),
             "score": Assignment(side=sol.branches["score"].side,
                                 tier="rubric" if sol.branches["score"].side == "client"
                                 else "laya-322M"),

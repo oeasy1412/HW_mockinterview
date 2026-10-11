@@ -43,6 +43,16 @@ DETAIL_SENTENCE_BOUNDARY = "sentence-boundary"
 _KEYPOINTS_SHAPE = (33, 4)
 
 
+def _build_sentence_gate():
+    """句门懒建（B2-06①）：SileroVAD 不可用（无 torch）时能量阈值确定性兜底。"""
+    from client.capture.vad import SentenceGate, SileroVAD
+    try:
+        return SentenceGate(SileroVAD())
+    except Exception:  # noqa: BLE001
+        log.warning("SileroVAD unavailable; falling back to RMS energy gate")
+        return SentenceGate(None)
+
+
 class PlacementAck(BaseModel):
     epoch: int
     ok: bool
@@ -75,6 +85,8 @@ class BranchRouter:
         on_action: Callable[[str, str, float], None] | None = None,
         on_score: Callable[[ScoreResult], None] | None = None,
         on_status: Callable[[dict], None] | None = None,
+        sentence_gate: Any | None = None,  # 句门注入（测试桩）；None=首块音频懒建（B2-06①）
+        kpts_uplink: Callable[[Keypoints, str, float], None] | None = None,  # (kp, tier, infer_ms)
     ) -> None:
         self.clock = clock or MonoClock()
         self._lock = threading.RLock()
@@ -97,6 +109,9 @@ class BranchRouter:
         self.on_action = on_action
         self.on_score = on_score
         self.on_status = on_status
+        self.sentence_gate = sentence_gate
+        self.kpts_uplink = kpts_uplink
+        self._vad_state = "silence"  # VAD 状态机（B2-06① 自 app._audio_main 迁入）
         self._window_cv = threading.Condition(self._lock)  # 迁移窗口等待（wait 释放锁）
         # asr 运行态：句首绑定的引擎（句边界生效语义）
         asg0 = initial.assignments["asr"]
@@ -359,6 +374,7 @@ class BranchRouter:
         out_kp = Keypoints(ts_ms=final_kp.ts_ms, frame_seq=final_kp.frame_seq, pts=rendered)
         if self.on_pose is not None:
             self.on_pose(out_kp, self._pose_winner)
+        self._maybe_upload_local_kpts(out_kp)
         if self.action_rules is not None:
             try:
                 events = self.action_rules.evaluate(out_kp.pts, f.ts_ms)
@@ -377,6 +393,34 @@ class BranchRouter:
         except Exception:  # noqa: BLE001 - 桩超时/解码失败不中断采集
             log.exception("pose estimate failed")
             return None
+
+    def on_audio_chunk(self, c: AudioChunk) -> None:
+        """audio-pump 线程 → VAD 句门 + 语音支路（B2-06①：句边界语义归 router，
+        app 只喂 chunk）。状态机与 app 版逐行等价（close 块仍按 speech 喂）。"""
+        if self.sentence_gate is None:
+            self.sentence_gate = _build_sentence_gate()
+        ev = self.sentence_gate.feed(c)
+        if ev is not None and ev.kind == "open":
+            self._vad_state = "speech"
+            self.on_sentence_open()
+        self.feed_audio(c, self._vad_state)
+        if ev is not None and ev.kind == "close":
+            self._vad_state = "silence"
+            self.on_sentence_close()
+
+    def _maybe_upload_local_kpts(self, kp: Keypoints) -> None:
+        """L2 语义：本地姿态档关键点上行（c0 本地渲染不上行；对账/遥测消费）。
+        B2-06② 自 app._on_pose 迁入——router 已知 placement/tier，app 只保留传输。"""
+        if self.kpts_uplink is None:
+            return
+        try:
+            asg = self.placement.assignments["pose"]
+            if asg.side == "client" and asg.tier != "c0":
+                be = self.pose_local.get(asg.tier)
+                self.kpts_uplink(kp, asg.tier, float(getattr(be, "last_infer_ms", 0.0)))
+        except Exception:  # noqa: BLE001 - 上行对账链路故障不阻断姿态主路
+            pass
+
 
     def feed_audio(self, c: AudioChunk, vad: str) -> list[Transcription]:
         """mic 线程 → 语音支路；返回显示层筛后的增量（已过锚定）。"""

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import time
 from typing import Any, Callable
 
 from common.util.clock import MonoClock
@@ -63,10 +62,11 @@ class HostStats:
 
     def __init__(self, reporter: TelemetryClient, period_s: float = 2.0, *,
                  sleep: Callable[[float], Any] = asyncio.sleep,
-                 psutil_mod=None) -> None:
+                 psutil_mod=None, clock: MonoClock | None = None) -> None:
         self._reporter = reporter
         self._period = period_s
         self._sleep = sleep
+        self._clock = clock or MonoClock()  # F12：同会话单一 mono 基（app 注入，禁自建兜底漂移）
         if psutil_mod is None:
             import psutil as psutil_mod
         self._psutil = psutil_mod
@@ -78,10 +78,10 @@ class HostStats:
         cpu = p.cpu_percent(interval=None)
         mem = p.virtual_memory().percent
         io = p.net_io_counters()
-        now = time.monotonic()
+        now = self._clock.now_ms()
         net_bps = 0.0
         if self._last_io is not None and now > self._last_t:
-            dt = now - self._last_t
+            dt = (now - self._last_t) / 1000.0
             net_bps = ((io.bytes_sent - self._last_io.bytes_sent)
                        + (io.bytes_recv - self._last_io.bytes_recv)) * 8.0 / dt
         self._last_io, self._last_t = io, now

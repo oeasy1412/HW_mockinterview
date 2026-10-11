@@ -13,11 +13,22 @@ from typing import Any, Callable
 
 from pydantic import BaseModel
 
-from common.ratelimit import WeakNetShaper  # noqa: F401  (仅类型引用；实例由装配方注入)
 from common.schema.placement import PlacementConfig, check_epoch_monotonic
 from common.telemetry import wire_kind
 from common.util.clock import MonoClock
 from client.control.rule_shell import validate_only
+
+
+def ack_to_fsm(raw: dict) -> dict:
+    """执行器信封 {resp, epoch, payload:{ok, applied_ms, detail, err}} → FSM 扁平
+    {epoch, ok, applied_ms, detail, error}（B2-06③：翻译层唯一实现）。
+    wire 信封形状不变——control_link 发送路径原样转发执行器信封，不受影响。"""
+    payload = raw.get("payload", {}) or {}
+    return {"epoch": raw.get("epoch", -1),
+            "ok": bool(payload.get("ok", raw.get("resp") == "ack")),
+            "applied_ms": payload.get("applied_ms"),
+            "detail": payload.get("detail", {}),
+            "error": payload.get("err")}
 
 
 class ExecutorConfig(BaseModel):
@@ -29,7 +40,8 @@ class PlacementExecutor:
     def __init__(self, router: Any, telemetry: Any, cfg: ExecutorConfig, *,
                  shaper: Any | None = None, clock: MonoClock | None = None,
                  valve: "SafetyValve | None" = None,
-                 hello_provider: Callable[[], dict] | None = None) -> None:
+                 hello_provider: Callable[[], dict] | None = None,
+                 restrictions_provider: Callable[[], dict] | None = None) -> None:
         self._router = router
         self._tel = telemetry
         self._cfg = cfg
@@ -45,6 +57,8 @@ class PlacementExecutor:
         # on_valve_applied=fsm.on_valve_applied；None=未装配，行为同旧版脱同步）
         self.on_valve_applied: Callable[[PlacementConfig], None] | None = None
         self.hello_provider = hello_provider or (lambda: {})
+        # DEV 过载限制位来源（B2-06④：装配期参数化，禁 monkey-patch；None=内建全-None）
+        self._restrictions_provider = restrictions_provider
 
     # ---- epoch/placement 初始化（首连 hello 采纳） ----
 
@@ -82,7 +96,8 @@ class PlacementExecutor:
                                                 ("C5" if "C5" in str(e) else "schema"))
             return self._ack(msg, ok=False, err=f"violates_{code}", extra={"detail": str(e)})
         snap = self._snapshot_stub()
-        violation = _vo(merged, snap, self._restrictions())
+        violation = _vo(merged, snap,
+                        (self._restrictions_provider or self._restrictions)())
         if violation is not None:
             return self._ack(msg, ok=False, err=f"violates_{violation}")
         # 3) epoch 采纳

@@ -11,27 +11,30 @@ from __future__ import annotations
 
 from typing import Any
 
+from common.costmodel.params import asr_r_mbps, pose_r_mbps
 from common.costmodel.solver import MonitorSnapshot
-from common.schema.placement import Assignment, PlacementConfig
+from common.schema.placement import (
+    ASR_CLIENT_TIER, ASR_SERVER_TIER, Assignment, PlacementConfig,
+    SCORE_CLIENT_TIER, SCORE_SERVER_TIER,
+)
+from .events import Thresholds
 
-ASR_CLIENT_TIER = "zipformer-zh-14M-int8"
-ASR_SERVER_TIER = "paraformer-large-int8"
-SCORE_CLIENT_TIER = "rubric"
-SCORE_SERVER_TIER = "laya-322M"
+# side→tier 档位目录单点 = common.schema.placement（锁定元组派生，上方 import 转出口）；
+# 防漂移守卫见 tests/common/test_tier_catalog.py。
 C4_BW_CEILING_MBPS = 12.0   # §4.4 C4：server pose 30fps 仅在 BW>12 时保留
 BUDGET_SHARE = 0.8          # Σ R_bps(remote) ≤ bw×0.8
 
 # pose 降阶序列（R_bps Mbps）：c2@server 5.5 → c1@server 2.1 → c1@client 0.127 → c0@client 0
 
 
-def tier_by_band(bw_mbps: float, *, l0_up: float = 8.0, l1_up: float = 4.0,
-                 l2_up: float = 0.5) -> str:
-    """>8→L0；>4→L1；>0.5→L2；否则 L3（D4 定案边界）。"""
-    if bw_mbps > l0_up:
+def tier_by_band(bw_mbps: float, th: Thresholds) -> str:
+    """>bw_l0_up→L0；>bw_l1_up→L1；>bw_l2_up→L2；否则 L3（D4 定案边界；
+    迟滞界唯一来源 = Thresholds，B2-04 删默认参数第三份硬编码）。"""
+    if bw_mbps > th.bw_l0_up:
         return "L0"
-    if bw_mbps > l1_up:
+    if bw_mbps > th.bw_l1_up:
         return "L1"
-    if bw_mbps > l2_up:
+    if bw_mbps > th.bw_l2_up:
         return "L2"
     return "L3"
 
@@ -60,19 +63,13 @@ def tier_assignments(tier_key: str) -> dict[str, Assignment]:
     }
 
 
-def _pose_r_mbps(a: Assignment) -> float:
-    if a.side == "server":
-        return {"c2": 5.5, "c1": 2.1}.get(a.tier, 2.1)
-    return 0.0 if a.tier == "c0" else 0.127
-
-
-def _asr_r_mbps(a: Assignment) -> float:
-    return 0.024 if a.side == "server" else 0.0
-
-
 def _branch_r(a: Assignment, branch: str) -> float:
-    return _pose_r_mbps(a) if branch == "pose" else (
-        _asr_r_mbps(a) if branch == "asr" else 0.0)
+    """单支路上行速率（Mbps）——R_bps 表单点 = common.costmodel.params（B2-04）。"""
+    if branch == "pose":
+        return pose_r_mbps(a.side, a.tier)
+    if branch == "asr":
+        return asr_r_mbps(a.side)
+    return 0.0
 
 
 def _demote_pose(a: Assignment) -> Assignment | None:

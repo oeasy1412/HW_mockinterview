@@ -13,6 +13,16 @@
 - 采集线程：CameraWorker / MicWorker（各自内部线程）；pose 泵线程（feed_frame）；
   音频泵线程（VAD 句门 → feed_audio → 句开闭 → 评分 poll）。
 
+线程矩阵（placement/epoch 读写，B2-06④ 登记；正确性依赖"FSM patch 全部串行在 FSM
+线程"约定，两处 asyncio 例外显式列出）：
+  fsm.epoch/placement   写：FSM 线程（patch 队列/on_ack/on_command）；例外＝valve 回调
+                          on_valve_applied（P0-A 接线，asyncio 线程；单属性赋值 GIL 原子）
+                        读：hub.placement_provider（asyncio）/clink state 推送（asyncio）
+  executor.epoch/placement 写：FSM 线程（on_set_placement/adopt）；例外＝valve trip（asyncio）
+                        读：link 线程（applied_epoch_provider lambda）/UI 公告/hello 出口
+  router.placement/_epoch  写：调用者线程（FSM 线程经 executor.apply；valve 时 asyncio），
+                          全程 RLock 内；feed/采集线程只在锁内读
+
 遥测口径：client 本地六信号经 TelemetryClient.local_sink 直喂 SignalHub；server 侧
 信号经 :9301 下行（on_event）回灌同一 hub；BWProber 结果经 :9300 bw_probe 回灌。
 """
@@ -26,6 +36,7 @@ import threading
 import time
 import zlib
 from dataclasses import dataclass, field
+from urllib.parse import urlsplit
 
 import numpy as np
 
@@ -34,7 +45,7 @@ from common.codec.keypoints import pack_keypoints
 from common.costmodel.params import load_params
 from common.costmodel.solver import solve_min_cut
 from common.engines.score_engine import RuleBackend
-from common.ratelimit import TokenBucket
+from common.ratelimit import TokenBucket, assert_media_only
 from common.schema.messages import MsgType
 from common.schema.placement import PlacementConfig
 from common.util.clock import MonoClock
@@ -50,9 +61,13 @@ from client.capture.mic import MicWorker
 from client.control.control_link import ControlLink
 from client.control.decider import DecisionConfig, DecisionFSM
 from client.control.events import EventRules, Thresholds
-from client.control.executor import ExecutorConfig, PlacementExecutor, SafetyValve
+from client.control.executor import (
+    ExecutorConfig, PlacementExecutor, SafetyValve, ack_to_fsm,
+)
 from client.control.monitor import SignalHub
-from client.control.rule_shell import ASR_CLIENT_TIER, SCORE_CLIENT_TIER
+from client.control.rule_shell import (
+    ASR_CLIENT_TIER, ASR_SERVER_TIER, SCORE_CLIENT_TIER, SCORE_SERVER_TIER,
+)
 from client.data.link import DataPlaneLink
 from client.monitor.backend_hooks import MonitoredBackend
 from client.monitor.collectors import BacklogSampler, HostStats
@@ -120,6 +135,11 @@ class _LinkShaper:
         if latency_ms > 0 or jitter_ms > 0 or loss_pct > 0:
             self.stats["unsupported_ignored"] += 1
         if rate_mbps is not None and rate_mbps > 0:
+            # B2-01⑤ 运行时守卫：限速只许挂数据面 :9000（铁律 ADR-C3；check_env
+            # 静态扫描之外的兜底——新增第二条发送路径时此处硬拦）。URL 无显式
+            # 端口视为非 9000，拒绝。
+            _port = urlsplit(self._link.url).port
+            assert_media_only(_port if _port is not None else 0)
             if self._link.bucket is None:
                 self._link.bucket = TokenBucket(rate_mbps * 1e6)
             else:
@@ -157,7 +177,8 @@ class ClientApp:
         self.hub = SignalHub(
             heartbeat_timeout_s=dec.heartbeat_timeout_s,
             placement_provider=lambda: self.fsm.placement if self.fsm else None,
-            clock=self.clock)
+            clock=self.clock,
+            thresholds=dec.thresholds)  # laya streak 阈值同源（B2-04③：调 Thresholds 必达 hub）
         self._rules = EventRules(dec.thresholds, tier_provider=self._current_tier)
         self.telemetry = TelemetryClient(
             cfg.telemetry_url, "client", session_id=label, clock=self.clock,
@@ -182,10 +203,10 @@ class ClientApp:
         # ---- 三支路后端（本地预置 c1/zipformer/rubric 并挂计时遥测；其余懒建）----
         self.pose_remote = RemotePoseBackend("c2", self.link)
         self.asr_remote = RemoteASRBackend(
-            "paraformer-large-int8", self.link,
+            ASR_SERVER_TIER, self.link,
             sid_provider=lambda: self._router_cell[0].on_sentence_open())
         self.score_remote = RemoteScoreBackend(
-            "laya-322M", self.link,
+            SCORE_SERVER_TIER, self.link,
             epoch_provider=lambda: self.executor.epoch if self.executor else 0)
         pose_local = {"c1": MonitoredBackend(LocalPoseBackend("c1"), "pose", "client",
                                              self.telemetry)}
@@ -215,6 +236,7 @@ class ClientApp:
             on_subtitle=self._on_subtitle, on_pose=self._on_pose,
             on_action=self._on_action,
             on_status=lambda _snap: self._publish_placement(),
+            kpts_uplink=self._send_kpts_up,  # B2-06②：上行策略在 router，传输留在 app
         )
         self._router_cell.append(self.router)
         # score 句边界切换的远端提交（impl-02 交接缝：configure_score_remote）
@@ -235,7 +257,8 @@ class ClientApp:
         self.executor = PlacementExecutor(
             self.router, self.telemetry,
             ExecutorConfig(heartbeat_timeout_s=dec.heartbeat_timeout_s),
-            shaper=_LinkShaper(self.link), clock=self.clock)
+            shaper=_LinkShaper(self.link), clock=self.clock,
+            restrictions_provider=self._rules.restrictions)  # B2-06④：替代 _restrictions monkey-patch
         self.executor.adopt(self._initial)
         # P0-A（F2）：安全阀生效 → FSM epoch/placement 同步（钩子 decider.on_valve_applied
         # 已有单测；此处是生产唯一接线点）。回调在 asyncio loop 线程写 fsm.epoch/placement
@@ -245,8 +268,8 @@ class ClientApp:
         # 守卫」而非决策重跑；回环上 D3 短 burst 保护使 bw 恒回退 passive 媒体速率
         # （≈0.05Mbps），喂进 BUDGET 复检会把合法命令误判 violates_BUDGET/ARBIT →
         # nack 风暴。保留内建开放快照（bw=99），决策器仍用真实 hub 快照求解。
+        # 勿解开下行注释——立刻 nack 风暴（02-client P1-6；B2-06⑤ 警告）：
         # self.executor._snapshot_stub = self.hub.snapshot
-        self.executor._restrictions = self._rules.restrictions
         self.valve = SafetyValve(self.executor, timeout_s=dec.heartbeat_timeout_s,
                                  clock=self.clock)
 
@@ -261,7 +284,7 @@ class ClientApp:
         self.probe = ProbeSender(self.link, self.telemetry,
                                  ProbeConfig(max_burst_bytes=cfg.probe_max_burst_bytes))
         self.sampler = BacklogSampler(self.link.queue_depth, self.telemetry, side="client")
-        self.hoststats = HostStats(self.telemetry, period_s=2.0)
+        self.hoststats = HostStats(self.telemetry, period_s=2.0, clock=self.clock)
 
         # ---- 采集 ----
         self.camera = CameraWorker(cfg.camera, self.clock)
@@ -334,29 +357,15 @@ class ClientApp:
                         last_thumb = (f.frame_seq, now)
             except Exception:  # noqa: BLE001
                 log.exception("pose feed failed")
-            self._thread_stop.wait(1.0 / 30.0)
 
     def _audio_main(self) -> None:
-        from client.capture.vad import SentenceGate, SileroVAD
-        try:
-            gate = SentenceGate(SileroVAD())
-        except Exception:  # noqa: BLE001 - 无 torch 路径：能量阈值确定性兜底
-            log.warning("SileroVAD unavailable; falling back to RMS energy gate")
-            gate = SentenceGate(None)
-        vad_state = "silence"
         while not self._thread_stop.is_set():
             chunk = self.mic.read()
             if chunk is None:
                 self._thread_stop.wait(0.005)
                 continue
-            ev = gate.feed(chunk)
-            if ev is not None and ev.kind == "open":
-                vad_state = "speech"
-                self.router.on_sentence_open()
-            self.router.feed_audio(chunk, vad_state)
-            if ev is not None and ev.kind == "close":
-                vad_state = "silence"
-                self.router.on_sentence_close()
+            # B2-06①：VAD 句门/句边界状态机归 router（on_audio_chunk），app 只喂 chunk
+            self.router.on_audio_chunk(chunk)
             self.router.poll_score(0)
 
     # ------------------------------------------------------------------ 主 run
@@ -451,20 +460,17 @@ class ClientApp:
                "reason": getattr(cfg.reason, "value", cfg.reason),
                "origin_ts_ms": cfg.origin_ts_ms}
         raw = self.executor.on_set_placement(msg)
-        # 信封适配：执行器回 {resp, epoch, payload:{ok, applied_ms, detail, err}}，
-        # DecisionFSM.on_ack 消费扁平 {epoch, ok, applied_ms, detail, error}
-        payload = raw.get("payload", {}) or {}
-        ack = {"epoch": raw.get("epoch", -1),
-               "ok": bool(payload.get("ok", raw.get("resp") == "ack")),
-               "applied_ms": payload.get("applied_ms"),
-               "detail": payload.get("detail", {}),
-               "error": payload.get("err")}
+        # 信封适配收拢为具名函数（B2-06③，实现 = executor.ack_to_fsm；wire 形状不变）
+        ack = ack_to_fsm(raw)
         self.fsm.on_ack(ack)
         log.info("patch epoch=%s ok=%s err=%s applied_ms=%s detail=%s",
                  cfg.epoch, ack["ok"], ack["error"], ack["applied_ms"], ack["detail"])
         if ack["ok"] and self.executor.placement is not None:
             self.clink.send_placement(self.executor.placement.model_dump(mode="json"))
             self._apply_camera_preset()
+            # B2-08：ack 采纳后 UI 公告=生效真相。router.apply 中途经 on_status 发的
+            # 公告读的是采纳前 executor 态（落后一个 epoch），此处以采纳后值覆盖。
+            self._publish_placement()
 
     def _apply_camera_preset(self) -> None:
         p = self.executor.placement
@@ -504,18 +510,15 @@ class ClientApp:
     def _on_pose(self, kp, side: str) -> None:
         self._bus.publish_binary(KIND_SKELETON,
                                  np.ascontiguousarray(kp.pts, dtype="<f4").tobytes())
-        # L2 语义：本地姿态档关键点上行（c0 本地渲染不上行；对账/遥测消费）
-        try:
-            asg = self.router.placement.assignments["pose"]
-            if asg.side == "client" and asg.tier != "c0":
-                be = self.router.pose_local.get(asg.tier)
-                self.link.send(MsgType.POSE_KPTS_UP, ref=kp.frame_seq,
-                               meta={"src": "local", "tier": asg.tier,
-                                     "infer_ms": round(float(getattr(be, "last_infer_ms", 0.0)), 3),
-                                     "det": True},
-                               payload=pack_keypoints(kp.ts_ms, kp.frame_seq, kp.pts))
-        except Exception:  # noqa: BLE001
-            pass
+        # L2 本地关键点上行的「是否上行」策略在 router（B2-06②：_maybe_upload_local_kpts
+        # 经 kpts_uplink 回调到达此处）；app 只保留传输。
+
+    def _send_kpts_up(self, kp, tier: str, infer_ms: float) -> None:
+        self.link.send(MsgType.POSE_KPTS_UP, ref=kp.frame_seq,
+                       meta={"src": "local", "tier": tier,
+                             "infer_ms": round(infer_ms, 3),
+                             "det": True},
+                       payload=pack_keypoints(kp.ts_ms, kp.frame_seq, kp.pts))
 
     def _on_action(self, code: str, text: str, ts_ms: float) -> None:
         self._bus.publish({"type": "action", "code": code, "text": text, "ts_ms": ts_ms})

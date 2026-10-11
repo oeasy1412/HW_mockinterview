@@ -52,7 +52,6 @@ class Thresholds(BaseModel):
 
 
 BW_DOWN_BOUND = {"L0": "bw_l0_down", "L1": "bw_l1_down", "L2": "bw_l2_down"}
-BW_UP_BOUND = {"L1": "bw_l1_up", "L2": "bw_l2_up", "L3": "bw_l2_up"}  # L3 升界=0.5；L0 无上界
 # L3 的升界复用 bw_l2_up（>0.5 → L2），L1 升界=bw_l0_up（>8 → L0）——见 _bw_upper()
 
 

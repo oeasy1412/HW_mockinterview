@@ -7,7 +7,9 @@
   打印收到清单 → exit 0。另打印 netstat 监听行（应仅 127.0.0.1）。
 
 浏览器人工验收（无参默认，demo 循环发布模拟事件流）：
-  1. 运行：.venv/Scripts/python.exe tests/ui/publish_test.py        （Ctrl+C 退出）
+  1. 运行：.venv/Scripts/python.exe tests/ui/manual_publish.py      （Ctrl+C 退出）
+     （B3-04：原 publish_test.py 命中 pytest *_test.py 收集模式，改名脱收集——
+      人工验收/演示脚本，非 pytest 用例）
   2. 浏览器打开 http://127.0.0.1:8800
   3. 字幕条：partial 灰字逐字出现 → final 变白；新句淡入
   4. 徽章：L1/L2 每 8s 轮换（L1=pose 远程、L2=pose 本地），骨架颜色 青/橙 跟随

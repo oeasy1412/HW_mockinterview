@@ -11,6 +11,7 @@ from common.engines.asr_engine import AsrEngine
 from common.util.config import resolve_repo_path
 
 #: asr tier → 仓库内模型目录（models/asr_*，DP-0 布局）。
+#: 部署配置，非协议真相：合法档位串目录单点 = common.schema.placement.ASR_TIER。
 TIER_MODELS_DIR: dict[str, str] = {
     "paraformer-large-int8": "models/asr_paraformer",
     "zipformer-zh-14M-int8": "models/asr_zipformer14m",

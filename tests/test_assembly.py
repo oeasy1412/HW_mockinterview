@@ -134,3 +134,43 @@ def test_hello_ack_after_valve_keeps_high_epoch(app: ClientApp) -> None:
     assert r["resp"] == "ack"
     assert app.executor.placement.assignments["pose"].tier == "c0"
     assert app.executor.placement is app.router.placement
+
+
+def test_ui_announcement_and_camera_preset_match_effective_placement(app: ClientApp) -> None:
+    """B2-08 T4（02-client P1-8 断言②）：patch ack 后 UI 公告 placement 与
+    router.snapshot（生效真相）一致；相机预设读到生效档。
+    同侧 tier 切换（无 feed 驱动也必 ack；跨端迁移是 T2 的用例）——目标取与
+    FSM 现况不同的同侧档，保证 patch 真发（空 diff = no-op 无公告）。"""
+    # 先把相机预设打到与生效档无关的发散态，断言才有判别力
+    app.camera.apply_preset(320, 240, 15)
+    app._cam_preset = (320, 240, 15)
+
+    frames: list[dict] = []
+    orig_publish = app._bus.publish
+    app._bus.publish = frames.append  # 捕获 UI 公告（_publish_placement 经此出）
+    try:
+        pose_tier = app.fsm.placement.assignments["pose"].tier
+        target = "L3" if pose_tier != "c0" else "L2"
+        r = _command(app, "FORCE_TIER", {"tier": target, "ttl_s": 0})
+    finally:
+        app._bus.publish = orig_publish
+    assert r["resp"] == "ack"
+
+    # ① 执行真相 = router 生效态（F3 保持），公告读 executor —— 三者一致
+    assert app.executor.placement is app.router.placement
+    ann = [f for f in frames if f.get("type") == "placement"]
+    assert ann, "patch ack 后未收到 placement 公告"
+    last = ann[-1]
+    snap = app.router.snapshot()
+    assert last["epoch"] == snap["epoch"] == app.executor.epoch
+    assert last["tier"] == target
+    for branch, info in last["branches"].items():
+        rt = snap["branches"][branch]
+        assert info["tier"] == rt["tier"]
+        assert info["backend"] == ("local" if rt["backend"] == "client" else "remote")
+    # ② 相机预设读到生效档：期望值从生效 placement 的 pose params 导出
+    pose_params = app.executor.placement.assignments["pose"].params or {}
+    preset = pose_params.get("preset")
+    w, h = (int(x) for x in str(preset).lower().split("x")) if preset else (320, 240)
+    assert app._cam_preset == (w, h, 30)
+    assert app.camera._fps == 30

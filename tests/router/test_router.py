@@ -388,3 +388,82 @@ def test_short_sentence_not_scored() -> None:
     router.poll_score()
     assert mocks["scores"] == []
     assert router.dispatcher.stats["skipped"] == 1
+
+
+# ---------------------------------------------------------------- B2-06①② 装配整洁化
+
+class ScriptedGate:
+    """句门测试桩：按 {chunk_seq: "open"|"close"} 脚本吐事件（免 torch）。"""
+
+    def __init__(self, script: dict[int, str]) -> None:
+        self._script = script
+        self.fed: list[int] = []
+
+    def feed(self, c: AudioChunk):
+        self.fed.append(c.seq)
+        kind = self._script.get(c.seq)
+        if kind is None:
+            return None
+        from types import SimpleNamespace
+        return SimpleNamespace(kind=kind)
+
+
+class VadRecordingASR:
+    """远端 ASR 桩：记录每块喂入时的 vad_state（等价性断言）。"""
+
+    def __init__(self) -> None:
+        self.vad_seq: list[tuple[int, str]] = []
+        self.opens = 0
+        self.closes = 0
+        self.vad_state = "silence"
+
+    def open_sentence(self) -> int:
+        self.opens += 1
+        return 0
+
+    def close_sentence(self) -> str:
+        self.closes += 1
+        return ""
+
+    def transcribe(self, c: AudioChunk) -> list:
+        self.vad_seq.append((c.seq, self.vad_state))
+        return []
+
+
+def test_on_audio_chunk_sentence_boundaries_equivalent_to_old_app_loop() -> None:
+    """B2-06①：VAD open/close 经 router.on_audio_chunk 产生与原 app._audio_main
+    等价的句边界序列；close 块仍按 speech 喂（原状态机时序）。"""
+    gate = ScriptedGate({0: "open", 2: "close"})
+    remote = VadRecordingASR()
+    router, _ = make_router(make_cfg(1), asr_remote=remote, sentence_gate=gate)
+    for seq in range(4):
+        router.on_audio_chunk(chunk(seq))
+    assert gate.fed == [0, 1, 2, 3]
+    assert remote.opens == 1 and remote.closes == 1  # open@0 / close@2 恰各一次
+    assert remote.vad_seq == [(0, "speech"), (1, "speech"), (2, "speech"), (3, "silence")]
+    # 幂等：句已闭后再无 open/close 事件 → 不再开句
+    router.on_audio_chunk(chunk(4))
+    assert remote.opens == 1 and remote.closes == 1
+
+
+def test_pose_local_kpts_upload_policy_by_tier() -> None:
+    """B2-06②：L2 本地档（c1@client）关键点上行；L3（c0 本地渲染）不上行；
+    server 侧姿态不经此出口（远端帧不产生本地上行）。"""
+    f = Frame(ts_ms=0.0, frame_seq=7, jpeg=b"", width=64, height=64)
+    ups_l2: list[tuple[int, str]] = []
+    router_l2, _ = make_router(make_cfg(1, pose=("client", "c1")),
+                               kpts_uplink=lambda kp, tier, ms: ups_l2.append((kp.frame_seq, tier)))
+    router_l2.feed_frame(f)
+    assert ups_l2 == [(7, "c1")]
+
+    ups_l3: list[tuple[int, str]] = []
+    router_l3, _ = make_router(make_cfg(2, pose=("client", "c0")),
+                               kpts_uplink=lambda kp, tier, ms: ups_l3.append((kp.frame_seq, tier)))
+    router_l3.feed_frame(f)
+    assert ups_l3 == []  # c0 本地渲染：关键点不上行
+
+    ups_srv: list[tuple[int, str]] = []
+    router_srv, _ = make_router(make_cfg(3, pose=("server", "c2")),
+                                kpts_uplink=lambda kp, tier, ms: ups_srv.append((kp.frame_seq, tier)))
+    router_srv.feed_frame(f)
+    assert ups_srv == []  # 姿态在 server：无本地关键点可上行

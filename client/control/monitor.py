@@ -7,26 +7,23 @@
 - on_telemetry ← 积压/六信号/host 事件（本地采集 + server relay 双向）
 snapshot() → MonitorSnapshot（§4.5 调用点①；R_bps 由 placement 确定性导出）。
 
-R_bps 表（§2.3/§4.5 定稿）：pose server c2=5.5 / c1=2.1 Mbps；pose client（关键点上行）
-0.127 Mbps；pose client c0 本地渲染=0；asr server=0.024 Mbps（Opus 24k，本地=0）；score=0。
+R_bps 表单点 = common/costmodel/params.py（§2.3/§4.5 定稿；B2-04 收拢，rule_shell BUDGET 同引）。
+laya streak 判定阈值经 Thresholds 注入（app 传 dec.thresholds，与 EventRules 同一实例）。
 """
 
 from __future__ import annotations
 
 from typing import Any, Callable
 
+from common.costmodel.params import asr_r_mbps, pose_r_mbps
 from common.costmodel.solver import BranchLoad, MonitorSnapshot
 from common.schema.telemetry import TelemetryEvent
 from common.telemetry import Ewma, RateWindow
+from .events import Thresholds
 from common.util.clock import MonoClock
 
 FRESH_MS = 5000.0  # 遥测新鲜度（超过视为无数据，BranchLoad 回落 0 → solver 用 params 内置）
 
-
-def pose_r_mbps(side: str, tier: str) -> float:
-    if side == "server":
-        return {"c2": 5.5, "c1": 2.1, "c0": 0.6}.get(tier, 2.1)
-    return 0.0 if tier == "c0" else 0.127
 
 
 def r_bps(branch: str, placement: Any) -> float:
@@ -38,7 +35,7 @@ def r_bps(branch: str, placement: Any) -> float:
     if branch == "pose":
         return pose_r_mbps(asg.side, asg.tier) * 1e6
     if branch == "asr":
-        return 0.024e6 if asg.side == "server" else 0.0  # ASR 本地 → 音频不上行
+        return asr_r_mbps(asg.side) * 1e6
     return 0.0
 
 
@@ -64,10 +61,12 @@ class _SideVal:
 class SignalHub:
     def __init__(self, heartbeat_timeout_s: float = 3.0,
                  placement_provider: Callable[[], Any] | None = None, *,
-                 clock: MonoClock | None = None) -> None:
+                 clock: MonoClock | None = None,
+                 thresholds: Thresholds | None = None) -> None:
         self._hb_timeout_s = heartbeat_timeout_s
         self._placement = placement_provider
         self._clock = clock or MonoClock()
+        self._th = thresholds or Thresholds()  # laya streak 阈值唯一来源（B2-04③）
         self._rtt_ctrl = Ewma(0.2)
         self._rtt_data = Ewma(0.2)
         self._bw = Ewma(0.3)
@@ -160,8 +159,8 @@ class SignalHub:
             ms = float(v.get("infer_ms", 0.0))
             self._score_infer[ev.side].feed(ms, now)
             if ev.side == self._active_side("score"):
-                self._laya_over = self._laya_over + 1 if ms > 500.0 else 0
-                self._laya_under = self._laya_under + 1 if ms < 200.0 else 0
+                self._laya_over = self._laya_over + 1 if ms > self._th.laya_max_ms else 0
+                self._laya_under = self._laya_under + 1 if ms < self._th.laya_min_ms else 0
         elif kind == "net.rtt_ms":
             rd = v.get("rtt_data_ms")
             if rd is not None:

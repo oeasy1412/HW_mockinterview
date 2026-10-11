@@ -27,6 +27,7 @@ host = "127.0.0.1"
 port = 8800
 
 # 初始 placement（L1：server c1@15fps 320x240 / asr server paraformer / score server laya）
+# 部署初值，非协议真相：档位目录单点 = common/schema/placement.py（POSE_TIER/ASR_TIER/SCORE_TIER）
 [placement]
 epoch = 1
 tier = "L1"
