@@ -141,6 +141,9 @@ def test_asr_arbitration_quality_override() -> None:
 
 
 def test_budget_asr_forced_local_at_extreme_bw() -> None:
+    cand = _cfg(Assignment(side="server", tier="c2", params={"fps": 15}),
+                Assignment(side="server", tier="paraformer-large-int8"),
+                Assignment(side="server", tier="laya-322M"))
     # bw=0.02 → 预算 0.016 < asr 0.024 → asr 也要本地（评分 R=0 不参与）
     out2 = apply(cand, _snap(bw=0.02), _NO_REST)
     assert out2.assignments["pose"].side == "client"

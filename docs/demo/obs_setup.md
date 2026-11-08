@@ -6,7 +6,7 @@
 2. 右下角「启动虚拟摄像机」（工具 → 可选：虚拟摄像机输出分辨率设 640×480，
    与采集层统一 resize 口径一致；OBS 默认输出分辨率可能不同）；
 3. client 配置切 `configs/client_demo_video.toml`（`video_source = "obs"`，
-   cv2 打开 "OBS Virtual Camera" 设备名）。走 EXT-3 同一 capture 钩子，与真人模式零代码分叉。
+   cv2 打开 "OBS Virtual Camera" 设备名）。与真人模式走同一采集钩子，零代码分叉。
 
 ## 音频兜底（免虚拟声卡，规避 VB-Cable 安装风险）
 
