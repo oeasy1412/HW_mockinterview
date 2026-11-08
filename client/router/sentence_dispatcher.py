@@ -1,14 +1,11 @@
-"""句边界评分调度（02 计划 §6.4）：去重 / 空句跳过 / 本地直调 / 远端 in-flight + 超时兜底。
-
-线程模型（最低要求）：``on_sentence_close`` 与 :meth:`poll` 由同一消费线程串行调用
-（client 单点提交，提交顺序天然单调）；``remote_submit`` 返回的 Future 可能在网络线程
-settle——poll 只读其 done()/result()，不做写竞争。
-"""
+"""句边界评分调度：去重 / 空句跳过 / 本地直调 / 远端 in-flight + 超时兜底。
+线程约束：on_sentence_close 与 poll 必须同一消费线程串行调用；remote_submit 的 Future 可能在网络线程 settle——poll 只读其 done()/result()。"""
 
 from __future__ import annotations
 
 import dataclasses
 import time
+from collections import deque
 from concurrent.futures import Future
 from dataclasses import dataclass
 from typing import Callable
@@ -34,21 +31,15 @@ class _Pending:
     settled_seq: int = 0  # settle 时刻的句边界序号（settle 线程写；> close_seq 即 straggler）
 
 
+class _DoneRing(deque):
+    """有界已收口 sid 环：保留 set 风格 add() 调用点，防无界增长。"""
+
+    add = deque.append
+
+
 class SentenceDispatcher:
-    """句边界评分调度器（client 持有句提交权）。
-
-    - 同 sid 二次 close（ASR 重冲刷）→ 去重丢弃，计 dedup。
-    - 去空格后长度 < min_chars → 不评分不出结果，计 skipped。
-    - remote_submit 为 None → local.score 直调，dataclasses.replace 盖 sentence_id。
-    - 否则 future 入 inflight；poll() drain 已完成者（盖章 + on_result），
-      超龄（> remote_timeout_s）未完成 → fallback 就地兜底（缺省内部 RuleBackend），计 fallback。
-    - 完成时刻已越过后续 on_sentence_close 边界的结果计 straggler（在途句跨切换照收、按 sid 归位）。
-
-    poll 约束：单线程调用（与 on_sentence_close 同线程，见模块 docstring）。
-    stats 键：submitted / dedup / skipped / fallback / completed / straggler；
-    completed+fallback == 已交付结果总数。线程备注（最低要求）：settled_seq 由 settle 线程经
-    add_done_callback 单字段写入、poll 线程读取——GIL 下 int 赋值原子，无复合不变量，免锁。
-    """
+    """句边界评分调度器（client 持有句提交权）：同 sid 去重、短句跳过、远端超龄 fallback 兜底；straggler=越过后续句边界的结果按 sid 归位照收。
+    poll 单线程调用（与 on_sentence_close 同线程）；settled_seq 为 settle 线程单字段写、GIL 原子免锁。"""
 
     def __init__(
         self,
@@ -66,7 +57,8 @@ class SentenceDispatcher:
         self._min_chars = min_chars
         self._remote_timeout_s = remote_timeout_s
         self._inflight: dict[int, _Pending] = {}
-        self._done: set[int] = set()
+        # 有界防增长；in 判断 O(n) 但 n≤512，语义同 set（旧 sid 重复收口极罕见）
+        self._done: _DoneRing = _DoneRing(maxlen=512)
         self._close_seq = 0
         self._stats = {
             "submitted": 0,
@@ -89,7 +81,8 @@ class SentenceDispatcher:
         self._done.add(sid)
         self._stats["submitted"] += 1  # 接受评分的句（本地/远端同计）
         if self._remote_submit is None:
-            result = dataclasses.replace(self._local.score(text, rubric_id), sentence_id=sid)
+            result = dataclasses.replace(self._local.score(text, rubric_id), sentence_id=sid,
+                                         rubric_id=rubric_id)
             self._stats["completed"] += 1
             self._emit(result, ts_ms)
             return
@@ -110,11 +103,7 @@ class SentenceDispatcher:
         p.settled_seq = self._close_seq
 
     def poll(self, timeout_s: float = 0.0) -> list[ScoreResult]:
-        """drain in-flight：已完成 → 盖章交付；超龄未完成 → fallback 兜底。
-
-        timeout_s>0 时在仍有在途者时最多等待其秒数（10ms 步进）；0 = 单次快照。
-        返回本次交付的 ScoreResult（sentence_id 已盖章）。
-        """
+        """drain in-flight：已完成盖章交付，超龄 fallback 兜底；timeout_s>0 时最多等其秒数，0=单次快照。"""
         deadline = time.perf_counter() + max(0.0, timeout_s)
         while True:
             results = self._drain_once()
@@ -128,7 +117,8 @@ class SentenceDispatcher:
             if p.future.done():
                 del self._inflight[sid]
                 if not p.future.cancelled() and p.future.exception() is None:
-                    result = dataclasses.replace(p.future.result(), sentence_id=sid)
+                    result = dataclasses.replace(p.future.result(), sentence_id=sid,
+                                                 rubric_id=p.rubric_id)
                     self._stats["completed"] += 1
                     if p.settled_seq > p.close_seq:
                         self._stats["straggler"] += 1  # 完成时刻已越过后续句边界
@@ -145,7 +135,8 @@ class SentenceDispatcher:
     def _rescue(self, sid: int, p: _Pending) -> ScoreResult:
         """超龄/异常/取消的句：就地 fallback 兜底，盖 sid 交付。"""
         self._inflight.pop(sid, None)
-        result = dataclasses.replace(self._fallback.score(p.text, p.rubric_id), sentence_id=sid)
+        result = dataclasses.replace(self._fallback.score(p.text, p.rubric_id), sentence_id=sid,
+                                     rubric_id=p.rubric_id)
         self._stats["fallback"] += 1
         self._emit(result, p.ts_ms)
         return result

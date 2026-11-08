@@ -1,9 +1,5 @@
-"""DP-W1 姿态支路验收：真实 mediapipe 推理 + 路由原语（EMA/交叉淡入/规则动作）。
-
-真实模型段（mediapipe c0/c1/c2）不硬编码模型行为：无人帧接受 None 或合法 Keypoints
-两种结果；确定性取"同输入序列 → 同输出序列"（跨实例逐位一致）——跟踪态内部时序
-平滑使单实例对相同帧有微小漂移，逐位固定点不存在，这是 mediapipe 语义而非缺陷。
-"""
+"""姿态支路验收：真实 mediapipe 推理 + 路由原语（EMA/交叉淡入/规则动作）。
+真实模型段不硬编码行为；确定性=同输入序列→同输出序列（跨实例逐位一致）——单实例内部时序平滑有微小漂移，属 mediapipe 语义而非缺陷。"""
 
 from __future__ import annotations
 
@@ -14,9 +10,12 @@ import pytest
 from client.backends_local.pose_local import LocalPoseBackend
 from client.router.action_rules import (
     DEFAULT_CFG,
+    L_EAR,
     L_SHOULDER,
     L_WRIST,
+    MOUTH,
     NOSE,
+    R_EAR,
     R_SHOULDER,
     R_WRIST,
     ActionRules,
@@ -48,14 +47,20 @@ def _uniform_pts(value: float) -> np.ndarray:
 def _pose_pts(
     *,
     nose: tuple[float, float] = (0.50, 0.30),
+    mouth: tuple[float, float] = (0.50, 0.36),
     l_shoulder: tuple[float, float] = (0.40, 0.50),
     r_shoulder: tuple[float, float] = (0.60, 0.50),
     l_wrist: tuple[float, float] = (0.15, 0.85),
     r_wrist: tuple[float, float] = (0.85, 0.85),
+    l_ear: tuple[float, float] = (0.38, 0.30),
+    r_ear: tuple[float, float] = (0.62, 0.30),
 ) -> np.ndarray:
-    """合成关键点：默认"端正坐姿"（三条规则全不触发）。"""
+    """合成关键点：默认"端正坐姿"（四条规则全不触发）。"""
     p = np.zeros((33, 4), dtype=np.float32)
     p[NOSE] = (*nose, 0.5, 1.0)
+    p[MOUTH] = (*mouth, 0.5, 1.0)
+    p[L_EAR] = (*l_ear, 0.5, 1.0)
+    p[R_EAR] = (*r_ear, 0.5, 1.0)
     p[L_SHOULDER] = (*l_shoulder, 0.5, 1.0)
     p[R_SHOULDER] = (*r_shoulder, 0.5, 1.0)
     p[L_WRIST] = (*l_wrist, 0.5, 1.0)
@@ -282,8 +287,8 @@ def test_action_rules_baseline_no_trigger():
 def test_action_rules_three_rules_fire_once_in_sequence():
     rules = ActionRules()
     good = _pose_pts()
-    head_down = _pose_pts(nose=(0.50, 0.72))  # 0.72 > 0.50 + 0.18
-    hand_face = _pose_pts(r_wrist=(0.50, 0.35))  # 腕入 nose±0.12 包围盒
+    head_down = _pose_pts(nose=(0.50, 0.72), mouth=(0.50, 0.66))  # 俯仰角 atan2(0.42,0.24)≈60°>25°
+    hand_face = _pose_pts(r_wrist=(0.50, 0.35))  # 腕距 nose 0.05 ≤ 0.25
     side_turn = _pose_pts(l_shoulder=(0.20, 0.50), r_shoulder=(0.40, 0.50))  # 肩中 x=0.30
     script: list[tuple[np.ndarray, int]] = []
     script += [(good, ts) for ts in range(0, 1001, 200)]
@@ -291,49 +296,162 @@ def test_action_rules_three_rules_fire_once_in_sequence():
     script += [(good, ts) for ts in range(2600, 3601, 200)]
     script += [(hand_face, ts) for ts in range(3800, 5401, 200)]
     script += [(good, ts) for ts in range(5600, 6601, 200)]
-    script += [(side_turn, ts) for ts in range(6800, 9201, 200)]
+    script += [(side_turn, ts) for ts in range(6800, 9101, 200)]  # 9200 起进入 repeat 窗，截在前面
     script += [(good, 9400)]
     events = [e for pts, ts in script for e in rules.evaluate(pts, float(ts))]
     assert [(e.code, e.ts_ms) for e in events] == [
-        ("head_down", 2200.0),
-        ("hand_face", 5000.0),
-        ("side_turn", 8800.0),
+        ("head_down", 1600.0),  # hold 1200→1600 满 0.3s 即报
+        ("hand_face", 4200.0),  # hold 3800→4200
+        ("side_turn", 7200.0),  # hold 6800→7200
     ]
-    assert events[0].text == DEFAULT_CFG["head_down"]["text"] == "请抬头目视前方"
-    assert events[1].text == "避免抓挠小动作"
-    assert events[2].text == "请回正坐姿"
+    assert events[0].text == DEFAULT_CFG["head_down"]["text"] == "请目视前方"
+    assert events[1].text == "请避免抓挠小动作"
+    assert events[2].text == "请坐到镜头中间"
 
 
-def test_action_rules_cooldown_10s_no_repeat():
+def test_action_rules_persistent_violation_repeats_every_2s():
+    """违规持续不消失：每 2s 重报一次（一直提醒，直到改了）。"""
     rules = ActionRules()
-    head_down = _pose_pts(nose=(0.50, 0.72))
+    head_down = _pose_pts(nose=(0.50, 0.72), mouth=(0.50, 0.66))
     events = []
     for ts in range(0, 11001, 100):  # 持续低头 11s
         events += rules.evaluate(head_down, float(ts))
     assert [(e.code, e.ts_ms) for e in events] == [
-        ("head_down", 1000.0),  # 持续 1.0s 触发
-        ("head_down", 11000.0),  # 冷却 10s 满 + 重新持续 1.0s
+        ("head_down", 300.0),
+        ("head_down", 2300.0),
+        ("head_down", 4300.0),
+        ("head_down", 6300.0),
+        ("head_down", 8300.0),
+        ("head_down", 10300.0),
     ]
+
+
+def test_action_rules_correct_2s_rearms_refire_on_relapse():
+    """改正持续 clear_ms → 重新武装；再犯再报。"""
+    rules = ActionRules()
+    bad = _pose_pts(nose=(0.50, 0.72), mouth=(0.50, 0.66))
+    good = _pose_pts()
+    for ts in range(100, 401, 100):  # 确认窗 0.3s → 400ms 报
+        rules.evaluate(bad, float(ts))
+    events = []
+    for ts in range(500, 3001, 100):  # 持续违规：2400ms 重报一次
+        events += rules.evaluate(bad, float(ts))
+    assert [e.ts_ms for e in events] == [2400.0]
+    for ts in range(3100, 5301, 100):  # 改正 2.2s ≥ clear_ms → 重新武装
+        assert rules.evaluate(good, float(ts)) == []
+    events = []
+    for ts in range(5400, 5701, 100):  # 再犯：0.3s 后再报
+        events += rules.evaluate(bad, float(ts))
+    assert [e.ts_ms for e in events] == [5700.0]
+
+
+def test_action_rules_brief_correction_refires_immediately():
+    """默认无冷却：改正一帧即重新武装，马上再犯马上报。"""
+    rules = ActionRules()
+    bad = _pose_pts(nose=(0.50, 0.72), mouth=(0.50, 0.66))
+    good = _pose_pts()
+    for ts in range(100, 401, 100):
+        rules.evaluate(bad, float(ts))
+    for ts in range(500, 2001, 100):  # 持续违规静默
+        assert rules.evaluate(bad, float(ts)) == []
+    rules.evaluate(good, 2100.0)  # 改正一帧 → 立即重新武装（clear_ms=0）
+    events = []
+    for ts in range(2200, 2501, 100):  # 马上再犯：0.3s 后再报
+        events += rules.evaluate(bad, float(ts))
+    assert [e.ts_ms for e in events] == [2500.0]
+
+
+def test_action_rules_hand_near_face_counts_as_violation():
+    """距离制：不盖住面部、只要靠近就算——脸颊侧 / 头顶抓发（旧方盒均测不到）。"""
+    near_cheek = _pose_pts(r_wrist=(0.65, 0.45))  # dx=0.15>0.12 旧方盒漏；新距 0.21≤0.25
+    on_top = _pose_pts(r_wrist=(0.50, 0.16))      # 头顶抓发：dy=0.14>0.12 旧方盒漏；新距 0.14
+    for pts in (near_cheek, on_top):
+        adv = ActionRules()
+        events = []
+        for ts in range(100, 401, 100):
+            events += adv.evaluate(pts, float(ts))
+        assert [e.code for e in events] == ["hand_face"]
+
+
+def test_action_rules_hand_at_chest_not_violation():
+    """反例：手在胸前（距 nose 0.35 > 0.25）不算挠脸。"""
+    rules = ActionRules()
+    for ts in range(100, 401, 100):
+        assert rules.evaluate(_pose_pts(r_wrist=(0.50, 0.65)), float(ts)) == []
+
+
+def test_action_rules_low_visibility_suppressed():
+    """关键点可见度 <0.5（遮挡/出画）：判 False 交由 gap 容忍，不外插误报。"""
+    rules = ActionRules()
+    bad = _pose_pts(nose=(0.50, 0.42), mouth=(0.50, 0.30))  # 俯仰 26.6°，肩距嘴 0.20
+    bad[NOSE, 3] = 0.3  # 鼻尖被遮挡
+    for ts in range(100, 701, 100):
+        assert rules.evaluate(bad, float(ts)) == []
+
+
+def test_action_rules_head_down_suppresses_shoulder_raise():
+    """低头牵连肩-嘴距缩小：head_down 当选，shoulder_raise 被抑制不并报。"""
+    rules = ActionRules()
+    # 俯仰 26.6°（低头）+ 肩距嘴 0.04（< 2 脸尺，肩Raise 条件同时成立）
+    bad = _pose_pts(nose=(0.50, 0.42), mouth=(0.50, 0.46))
+    events = []
+    for ts in range(100, 701, 100):
+        events += rules.evaluate(bad, float(ts))
+    assert [e.code for e in events] == ["head_down"]  # 400ms 触发；2s 重报窗未到，且无耸肩并报
+
+
+def test_action_rules_shoulder_raise_fires_and_clears():
+    rules = ActionRules()
+    raised = _pose_pts(nose=(0.50, 0.24), mouth=(0.50, 0.30), l_shoulder=(0.40, 0.36))  # 左肩抬到距嘴 0.06（≤ 2 脸尺），头保持正常高度
+    events = []
+    for ts in range(100, 401, 100):
+        events += rules.evaluate(raised, float(ts))
+    assert [(e.code, e.ts_ms) for e in events] == [("shoulder_raise", 400.0)]
+    assert events[0].text == "请放松肩膀"
+    for ts in range(500, 701, 100):  # 持续耸肩：闭嘴
+        assert rules.evaluate(raised, float(ts)) == []
 
 
 def test_action_rules_continuity_break_resets_hold():
     rules = ActionRules()
-    bad = _pose_pts(nose=(0.50, 0.72))
+    bad = _pose_pts(nose=(0.50, 0.72), mouth=(0.50, 0.66))
     good = _pose_pts()
-    for ts in range(0, 401, 100):  # 持续 0.4s（不足 1.0s）
+    for ts in range(100, 301, 100):  # 持续 0.2s（不足 0.3s）
         assert rules.evaluate(bad, float(ts)) == []
-    assert rules.evaluate(good, 500.0) == []  # 中断 → 计时重置
-    for ts in range(600, 1501, 100):  # 重新累计仅 0.9s
-        assert rules.evaluate(bad, float(ts)) == []
-    events = rules.evaluate(bad, 1600.0)  # 连续满 1.0s（600→1600）
+    assert rules.evaluate(good, 300.0) == []  # ≤gap 的单帧毛刺：窗口不清零
+    events = rules.evaluate(bad, 400.0)  # 400−100 满 0.3s → 报
     assert [e.code for e in events] == ["head_down"]
-    assert events[0].ts_ms == 1600.0
+    assert events[0].ts_ms == 400.0
+
+
+def test_action_rules_long_gap_voids_window():
+    rules = ActionRules()
+    bad = _pose_pts(nose=(0.50, 0.72), mouth=(0.50, 0.66))
+    good = _pose_pts()
+    for ts in range(100, 301, 100):
+        assert rules.evaluate(bad, float(ts)) == []
+    for ts in (700, 1100):  # 间隔 400ms > gap 250：这段违规作废，重新计窗
+        assert rules.evaluate(good, float(ts)) == []
+        assert rules.evaluate(bad, float(ts)) == []  # 1100 起新窗
+    assert rules.evaluate(bad, 1200.0) == []   # 100ms
+    assert rules.evaluate(bad, 1300.0) == []   # 200ms
+    events = rules.evaluate(bad, 1400.0)       # 300ms → 报
+    assert [e.code for e in events] == ["head_down"]
+    assert events[0].ts_ms == 1400.0
 
 
 def test_action_rules_custom_cfg():
-    rules = ActionRules({"head_down": {"hold_ms": 300.0}, "cooldown_ms": 500.0})
-    bad = _pose_pts(nose=(0.50, 0.72))
+    rules = ActionRules({"head_down": {"hold_ms": 300.0}, "clear_ms": 500.0})
+    bad = _pose_pts(nose=(0.50, 0.72), mouth=(0.50, 0.66))
+    good = _pose_pts()
     events = []
-    for ts in range(0, 901, 100):
+    for ts in range(100, 401, 100):
         events += rules.evaluate(bad, float(ts))
-    assert [e.ts_ms for e in events] == [300.0, 800.0]  # 自定义 hold/冷却生效
+    assert [e.ts_ms for e in events] == [400.0]  # 自定义确认窗生效
+    for ts in range(500, 1101, 100):  # 持续违规静默
+        assert rules.evaluate(bad, float(ts)) == []
+    for ts in range(1200, 1801, 100):  # 改正 ≥0.5s 满 clear_ms（1200→1700 重新武装）
+        assert rules.evaluate(good, float(ts)) == []
+    for ts in range(1900, 2201, 100):  # 再犯再报
+        events += rules.evaluate(bad, float(ts))
+    assert [e.ts_ms for e in events] == [400.0, 2200.0]

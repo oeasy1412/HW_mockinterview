@@ -1,4 +1,4 @@
-"""T6 验收（用例 E）：种子参数方向性 + 参数模型校验负例。"""
+"""种子参数方向性 + 参数模型校验负例。"""
 
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ def test_seed_loads_and_is_golden() -> None:
     assert params.branches["pose"].nodes["infer"].L_ms == pytest.approx(23.8)   # pose c1
     assert params.branches["asr"].nodes["decode"].L_ms == pytest.approx(40.0)   # zipformer RTF 0.040
     assert params.branches["asr"].nodes["decode"].R_ms == pytest.approx(50.0)   # paraformer
-    assert params.branches["score"].nodes["forward"].L_ms == pytest.approx(167.9)  # laya 单题
+    assert params.branches["score"].nodes["forward"].L_ms == pytest.approx(385.0)  # laya 单题本机实测
     assert params.branches["pose"].edges["capture-infer"].bytes == pytest.approx(46694)
     assert params.branches["asr"].edges["capture-decode"].bytes == pytest.approx(3000)  # Opus 24kbps
     # 每支路恰一个 movable
@@ -29,7 +29,7 @@ def test_seed_loads_and_is_golden() -> None:
 
 
 def test_seed_direction_gbps() -> None:
-    """1Gbps：pose/asr/score → server/server/client；pose 割值 23.378（定稿 §5.2.4 千兆直连→远程）。"""
+    """1Gbps：pose/asr/score → server/server/client；pose 割值 23.378（基础架构.md §5.2 千兆直连→远程）。"""
     from common.costmodel import solve_min_cut
 
     params = load_params()

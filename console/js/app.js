@@ -19,6 +19,12 @@ function logLine(level, kind, text) {
   appendLog($("log"), { ts: fmtTs({ wall_ts_ms: Date.now() }), level, kind, text });
 }
 
+// 全局错误捕获：任何 JS 运行时错误直接显示在日志面板（自诊断，不用开 F12）
+window.addEventListener("error", (e) =>
+  logLine("fault", "js", `${e.message} @${(e.filename || "").split("/").pop()}:${e.lineno}`));
+window.addEventListener("unhandledrejection", (e) =>
+  logLine("fault", "js", String(e.reason)));
+
 function onSnapshot(s) {
   thresholds = s.thresholds || {};
   $("tier").textContent = "tier=" + (s.tier ?? "?");
@@ -27,7 +33,7 @@ function onSnapshot(s) {
   $("state").textContent = "state=" + s.state;
   $("state").className = "badge st-" + s.state;
   $("conn").textContent = (s.client_connected ? "◉9300 " : "○9300 ") +
-    (telUp ? "◉9301 " : "○9301 ") + (httpUp ? "◉8000" : "○8000");
+    (telUp ? "◉9301 " : "○9301 ") + (httpUp ? "◉8300" : "○8300");
   updateSwimlane(swimNodes, s.assignments || {}, thresholds);
   updateSrvShade(document.querySelector("#swim"), s.tier);
 }
@@ -63,6 +69,14 @@ function routeEvent(ev) {
     case "fault.decider_state":
       logLine("fsm", "FSM", `${v.from} → ${v.to} (${v.reason ?? ""})`);
       break;
+    case "fault.decision_snapshot": {  // 决策快照（5s 一条）：档位+原因+输入信号
+      const f = (x, sfx = "") => (x == null ? "—" : (typeof x === "number" ? x.toFixed(1) : x) + sfx);
+      const bw = v.bw_mbps == null ? "—" : v.bw_mbps.toFixed(2) + "Mbps";
+      const bl = v.backlog_bytes == null ? "—" : Math.round(v.backlog_bytes / 1024) + "KB";
+      logLine("fsm", "决策快照",
+        `fps=${f(v.fps)} bw=${bw} rtt=${f(v.rtt_ms, "ms")} 积压=${bl} → ${v.tier ?? "?"} (${v.reason ?? "—"})`);
+      break;
+    }
     case "placement.changed":
       logLine(v.ok ? "ack" : "nack", "PATCH/ACK", `epoch=${v.epoch} applied_ms=${v.applied_ms ?? "?"} ${v.reason ?? ""}`);
       break;
@@ -106,13 +120,14 @@ async function boot() {
     }
   }, (up) => logLine("info", "ws", "9300 " + (up ? "connected" : "lost")));
 
-  // 命令面板（§8.5 热键，避开 F1-F12）
+  // 命令面板热键（避开 F1-F12）
   const force = (tier) => ctrl.request("FORCE_TIER", { tier, ttl_s: 0 });
   const inject = (rate, ttl) => ctrl.request("INJECT_WEAK_NET",
     { rate_mbps: rate, latency_ms: 0, loss_pct: 0, jitter_ms: 0, target: "media", ttl_s: ttl });
   const keymap = {
     "1": () => force("L0"), "2": () => force("L1"), "3": () => force("L2"), "4": () => force("L3"),
     "w": () => inject(2.1, 30), "W": () => inject(0.05, 30), "x": () => inject(0, 0), "X": () => inject(0, 0),
+    "q": () => ctrl.request("NEXT_QUESTION", {}),  // 题库轮换：与 [Q] 按钮同路
   };
   document.addEventListener("keydown", (e) => {
     if (e.code === "Space") { e.preventDefault();
@@ -129,6 +144,8 @@ async function boot() {
       if (cmd === "FORCE_TIER") force(args[0]).then((r) => r.resp === "nack" && toast("nack: " + r.payload.err, "err"));
       if (cmd === "INJECT") inject(parseFloat(args[0]), parseFloat(args[1] || 0))
         .then((r) => r.resp === "nack" && toast("nack: " + r.payload.err, "err"));
+      if (cmd === "NEXT_QUESTION") ctrl.request("NEXT_QUESTION", {})
+        .then((r) => r.resp === "nack" && toast("nack: " + (r.payload && r.payload.err), "err"));
     });
   });
   setInterval(async () => {  // 5s healthz 轮询

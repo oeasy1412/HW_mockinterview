@@ -1,9 +1,5 @@
-"""JsonlWriter — experiments/results/<run_id>/telemetry.jsonl 落盘与轮转（§7.3）。
-
-单行 = TelemetryEvent.model_dump_json()（schema 冻结版无 to_json，pydantic 序列化为
-唯一口径）。run.marker / summary_final / meta 行为 sink 私有信封（非 TelemetryEvent，
-裸 JSON 且首字段 kind 以 "$" 前缀区分），报告工具按行解析时跳过 "$" 行即纯遥测流。
-1s 批量 flush + atexit 兜底。
+"""JsonlWriter — experiments/results/<run_id>/telemetry.jsonl 落盘与轮转。
+单行=TelemetryEvent JSON；"$" 前缀行为 sink 私有信封（报告工具跳过即纯遥测流）；1s 批量 flush + atexit 兜底。
 """
 
 from __future__ import annotations
@@ -27,6 +23,20 @@ def resolve_run_id(env_run_id: str | None, explicit: str | None) -> str:
     if env_run_id:
         return env_run_id
     return datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ_local")
+
+
+def format_decision_snapshot(v: dict[str, Any]) -> str:
+    """决策快照 → 单行中文摘要（后台日志与控制台共用口径）；None 字段显示"—"。"""
+    fps = v.get("fps")
+    bw = v.get("bw_mbps")
+    rtt = v.get("rtt_ms")
+    bl = v.get("backlog_bytes")
+    fps_s = f"{fps:.1f}" if fps is not None else "—"
+    bw_s = f"{bw:.2f}Mbps" if bw is not None else "—"
+    rtt_s = f"{rtt:.0f}ms" if rtt is not None else "—"
+    bl_s = f"{round(bl / 1024)}KB" if bl is not None else "—"
+    return (f"决策快照: fps={fps_s} bw={bw_s} rtt={rtt_s} 积压={bl_s}"
+            f" → {v.get('tier') or '?'} ({v.get('reason') or '—'})")
 
 
 class JsonlWriter:

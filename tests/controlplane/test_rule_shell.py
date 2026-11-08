@@ -1,4 +1,4 @@
-"""T9 单测：C1-C6 各违规修正、预算逐阶降、asr 仲裁覆盖、tier_by_band 边界、validate_only。"""
+"""规则外壳单测：C1-C6 各违规修正、预算逐阶降、asr 仲裁覆盖、tier_by_band 边界、validate_only。"""
 
 from __future__ import annotations
 
@@ -113,11 +113,10 @@ def test_budget_cascades_to_score_then_asr() -> None:
     out = apply(cand, _snap(bw=0.2), _NO_REST)
     assert out.assignments["pose"].side == "client"
     assert out.assignments["asr"].side == "server"
-    # bw=0.05 → 预算 0.04：pose 本地、asr 也要本地（评分 R=0 不参与）
+    # bw=0.05 → 预算 0.04 ≥ asr 0.024：pose 本地后 asr 仍留 server（评分 R=0 不参与）
     out2 = apply(cand, _snap(bw=0.05), _NO_REST)
     assert out2.assignments["pose"].side == "client"
-    assert out2.assignments["asr"].side == "client"
-    assert out2.assignments["asr"].tier == "zipformer-zh-14M-int8"
+    assert out2.assignments["asr"].side == "server"
 
 
 def test_asr_arbitration_quality_override() -> None:
@@ -141,14 +140,7 @@ def test_asr_arbitration_quality_override() -> None:
     assert validate_only(cand_l3, _snap(), _NO_REST) is None
 
 
-def test_budget_cascades_to_score_then_asr() -> None:
-    # bw=0.2 → 预算 0.16：pose→本地(0.127) 后 asr 0.024 合计 0.151 ≤ 0.16 达标
-    cand = _cfg(Assignment(side="server", tier="c2", params={"fps": 15}),
-                Assignment(side="server", tier="paraformer-large-int8"),
-                Assignment(side="server", tier="laya-322M"))
-    out = apply(cand, _snap(bw=0.2), _NO_REST)
-    assert out.assignments["pose"].side == "client"
-    assert out.assignments["asr"].side == "server"
+def test_budget_asr_forced_local_at_extreme_bw() -> None:
     # bw=0.02 → 预算 0.016 < asr 0.024 → asr 也要本地（评分 R=0 不参与）
     out2 = apply(cand, _snap(bw=0.02), _NO_REST)
     assert out2.assignments["pose"].side == "client"
@@ -166,7 +158,7 @@ def test_tier_assignments_l3_all_local() -> None:
     asg = tier_assignments("L3")
     assert asg["pose"].side == "client" and asg["pose"].tier == "c0"
     assert asg["asr"].side == "client" and asg["asr"].tier == "zipformer-zh-14M-int8"
-    assert asg["score"].side == "client" and asg["score"].tier == "rubric"
+    assert asg["score"].side == "client" and asg["score"].tier == "laya-322M"
     asg0 = tier_assignments("L0")
     assert asg0["pose"].side == "server" and asg0["pose"].tier == "c2"
     assert asg0["asr"].side == "server" and asg0["score"].side == "server"

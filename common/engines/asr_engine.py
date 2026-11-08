@@ -1,17 +1,9 @@
-"""流式 ASR 引擎（sherpa_onnx 1.13.8 OnlineRecognizer，02 计划 DP-W2）。
-
-- SherpaRecognizer.create：双档工厂（paraformer-large-int8 / zipformer-zh-14M-int8）。
-  1.13.8 构造参数名就是 encoder=/decoder=（旧示例的 paraformer= 已废弃）。
-- AsrEngine：每句一流（open → transcribe×N → close），实现 ASRBackend Protocol。
-  句内累计文本变化才吐 partial；close_sentence 冲刷 200ms 收尾静音 + input_finished。
-
-线程口径：recognizer/stream 非线程安全——一个 AsrEngine 实例只在所属支路的
-单线程内使用（client BranchRouter 音频线程 / server AsrHost 解码线程）。
-"""
-
+"""ASR 引擎（sherpa_onnx 1.13.8）：三档工厂 + 每句一流 AsrEngine；recognizer 非线程安全，实例只在所属支路线程内用。"""
 from __future__ import annotations
 
+from collections import deque
 from pathlib import Path
+
 
 import numpy as np
 import sherpa_onnx
@@ -25,6 +17,11 @@ from common.util.clock import MonoClock
 
 
 _SAMPLE_RATE = 16000
+
+#: 离线档 VAD 前回看缓冲上限 1.5s@16k：覆盖 silero 开口滞后保语头；有界防 O(n²) 解码爆炸。
+_PREBUF_SAMPLES = 24000
+#: 回看缓冲灌流的有声块判定阈值（f32 [-1,1] RMS）：高于室内底噪、低于正常语音。
+_PREBUF_RMS_THR = 0.01
 _FEATURE_DIM = 80
 #: close_sentence 收尾静音：3200 样本 @16k = 200ms（sherpa 冲刷用）。
 _FLUSH_SAMPLES = 3200
@@ -38,13 +35,11 @@ _ZIPFORMER_FILES = {
 
 
 class SherpaRecognizer:
-    """sherpa_onnx.OnlineRecognizer 持有者 + 双档工厂。
+    """sherpa_onnx recognizer 持有者 + 三档工厂；独立成类便于多引擎实例共享权重免重复加载。"""
 
-    recognizer 属性供 AsrEngine 调 create_stream/is_ready/decode_stream/get_result；
-    独立成类是为了测试/预热可以只建一次 recognizer、多引擎实例共享（免重复加载权重）。
-    """
-
-    def __init__(self, tier: str, recognizer: sherpa_onnx.OnlineRecognizer) -> None:
+    def __init__(
+        self, tier: str, recognizer: sherpa_onnx.OnlineRecognizer | sherpa_onnx.OfflineRecognizer
+    ) -> None:
         self.tier = tier
         self.recognizer = recognizer
 
@@ -52,7 +47,7 @@ class SherpaRecognizer:
     def create(
         cls, tier: str, models_dir: Path | str, num_threads: int | None = None
     ) -> "SherpaRecognizer":
-        """按 tier 加载 int8 模型。num_threads 缺省：paraformer=4 / zipformer=2（冒烟口径）。"""
+        """按 tier 加载 int8 模型。num_threads 缺省：paraformer=4 / zipformer=2 / sensevoice=2。"""
         directory = Path(models_dir)
         tokens = str(directory / "tokens.txt")
         if tier == "paraformer-large-int8":
@@ -78,22 +73,27 @@ class SherpaRecognizer:
                 decoding_method="greedy_search",
                 provider="cpu",
             )
+        elif tier == "sensevoice-small-int8":
+            recognizer = sherpa_onnx.OfflineRecognizer.from_sense_voice(
+                model=str(directory / "model.int8.onnx"),
+                tokens=tokens,
+                num_threads=2 if num_threads is None else num_threads,
+                sample_rate=_SAMPLE_RATE,
+                feature_dim=_FEATURE_DIM,
+                decoding_method="greedy_search",
+                provider="cpu",
+                language="auto",
+                use_itn=True,
+            )
         else:
             raise ValueError(f"unknown asr tier: {tier!r}, expected one of {ASR_TIER}")
         return cls(tier, recognizer)
 
 
 class AsrEngine:
-    """每句一流流式 ASR（ASRBackend Protocol 实现体，双端复用）。
+    """每句一流流式 ASR（ASRBackend Protocol，双端复用）；sentence_id 全程单调 +1 绝不归零，单线程使用。"""
 
-    句生命周期：open_sentence() → transcribe(chunk)×N → close_sentence()。
-    - open_sentence 幂等：已在句中原样返回当前 sentence_id。
-    - transcribe 句内累计文本与上次相同 → 返回 []（零增量）；变化 → 单条 partial。
-    - close_sentence 无在途句 → 幂等空 final（text=""，同 sid，不推进）。
-    - sentence_id 全程单调：close/reset 各 +1，绝不归零（迁移/重连零重置口径）。
-
-    单线程使用：实例只在所属支路线程内调用（docstring 口径见模块头）。
-    """
+    # 句生命周期：open_sentence() → transcribe(chunk)×N → close_sentence()；均幂等。
 
     def __init__(
         self,
@@ -111,24 +111,50 @@ class AsrEngine:
             if recognizer is not None
             else SherpaRecognizer.create(tier, models_dir, num_threads)
         )
+        self._offline = isinstance(self._rec.recognizer, sherpa_onnx.OfflineRecognizer)
         self._clock = clock if clock is not None else MonoClock()
         self._sid = 0
-        self._stream: sherpa_onnx.OnlineStream | None = None
+        self._stream = None  # OnlineStream | OfflineStream（按档位二选一）
         self._last_text = ""
+        # 离线档：VAD OPEN 前的块滚动暂存（保语头）；流式档恒空走惰性开句。
+        self._prebuf: deque[tuple[int, np.ndarray]] = deque()
+        self._prebuf_n = 0
 
     def open_sentence(self) -> int:
         if self._stream is not None:
             return self._sid
         self._stream = self._rec.recognizer.create_stream()
+        # 离线档灌 VAD 前回看缓冲保语头；能量门限修剪（底噪前导会拖偏 fbank 归一化，实测 ≥1s 前导劣化整句）。
+        if self._prebuf:
+            segs = list(self._prebuf)
+            self._prebuf.clear()
+            self._prebuf_n = 0
+            first = next((i for i, (_, s) in enumerate(segs)
+                          if float(np.sqrt(np.mean(s * s))) > _PREBUF_RMS_THR),
+                         len(segs) - 1)  # 全静音兜底：至少灌末块
+            for sr, s in segs[max(0, first - 1):]:
+                self._stream.accept_waveform(sr, s)
+        else:
+            self._prebuf_n = 0
         self._last_text = ""
         return self._sid
 
     def transcribe(self, chunk: AudioChunk) -> list[Transcription]:
         if self._stream is None:
+            if self._offline:
+                # 离线档：VAD OPEN 前块滚入有界回看缓冲保语头，open_sentence 时灌流。
+                seg = self._payload_f32(chunk)
+                self._prebuf.append((chunk.sample_rate, seg))
+                self._prebuf_n += len(seg)
+                while self._prebuf_n > _PREBUF_SAMPLES:
+                    self._prebuf_n -= len(self._prebuf.popleft()[1])
+                return []
             # 未显式开句先到音频（VAD OPEN 前静音块照发，保持 sherpa 时序）→ 惰性开句。
             self.open_sentence()
         assert self._stream is not None
         self._stream.accept_waveform(chunk.sample_rate, self._payload_f32(chunk))
+        if self._offline:
+            return []  # 离线档：句内无 partial，close_sentence 整句一次解码
         recognizer = self._rec.recognizer
         while recognizer.is_ready(self._stream):
             recognizer.decode_stream(self._stream)
@@ -148,12 +174,16 @@ class AsrEngine:
             return Transcription(
                 text="", final=True, sentence_id=self._sid, ts_ms=self._clock.now_ms()
             )
-        self._stream.accept_waveform(_SAMPLE_RATE, np.zeros(_FLUSH_SAMPLES, np.float32))
-        self._stream.input_finished()
-        recognizer = self._rec.recognizer
-        while recognizer.is_ready(self._stream):
-            recognizer.decode_stream(self._stream)
-        text = recognizer.get_result(self._stream)
+        if self._offline:
+            self._rec.recognizer.decode_stream(self._stream)
+            text = self._stream.result.text
+        else:
+            self._stream.accept_waveform(_SAMPLE_RATE, np.zeros(_FLUSH_SAMPLES, np.float32))
+            self._stream.input_finished()
+            recognizer = self._rec.recognizer
+            while recognizer.is_ready(self._stream):
+                recognizer.decode_stream(self._stream)
+            text = recognizer.get_result(self._stream)
         out = Transcription(
             text=text, final=True, sentence_id=self._sid, ts_ms=self._clock.now_ms()
         )
@@ -168,15 +198,12 @@ class AsrEngine:
 
     def _drop_stream(self) -> None:
         self._stream = None
+        self._prebuf.clear()
+        self._prebuf_n = 0
         self._last_text = ""
 
     def _payload_f32(self, chunk: AudioChunk) -> np.ndarray:
-        """payload → f32 波形。pcm = 16k mono s16le /32768；opus = 组包 → 按块解码。
-
-        codec 冻结实现（common/codec/audio.OpusDecoder）每次 decode 都冲刷重采样器
-        （图 EOF，实例一次性）——故逐块新建解码器；实测与整段一次性解码的 ASR 文本
-        等价（0.wav 2/2.5/3s 对照），每块构建开销亚毫秒。
-        """
+        """payload → f32 波形；opus 逐块新建解码器（冻结实现每次 decode 冲刷，实例一次性）。"""
         if chunk.codec == "pcm":
             pcm = np.frombuffer(chunk.payload, dtype="<i2")
         elif chunk.codec == "opus":

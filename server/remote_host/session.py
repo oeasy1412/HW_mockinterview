@@ -1,7 +1,5 @@
-"""DataSession —— 单会话状态机：分发表、下行序号、register_handler（03 挂载点）。
-
-每条 WS message 恰好一条信封；handle() 由 gateway 的事件循环串行调用（无锁）。
-send() 可从 host worker 线程调用（经下行门控，见 gateway_dataplane.DownlinkGate）。
+"""DataSession —— 单会话状态机：分发表、下行序号、register_handler 外部挂载点。
+handle() 由事件循环串行调用（无锁）；send() 可从 host worker 线程调用（经 DownlinkGate）。
 """
 
 from __future__ import annotations
@@ -22,7 +20,7 @@ from common.util.logging import get_logger
 
 log = get_logger("dataplane.session")
 
-#: 03 控制面外部挂载：cb(meta, payload, rx_mono_ms)
+#: 控制面外部挂载：cb(meta, payload, rx_mono_ms)
 Handler = Callable[[dict[str, Any], bytes, float], None]
 SendFn = Callable[[int, int, dict[str, Any], bytes], None]
 
@@ -38,6 +36,7 @@ class DataSession:
         self._seq = itertools.count(1)
         self._handlers: dict[int, Handler] = {}
         self._lock = threading.Lock()
+        self._tap: Callable[[int, bytes], None] | None = None  # 下行观测 tap（set_downstream_tap）
 
         self.stats: dict[str, int] = {
             "rx_total": 0, "rx_unknown": 0, "epoch_mismatch": 0,
@@ -51,16 +50,20 @@ class DataSession:
         self.asr: Any = None
         self.score: Any = None
 
-    # ------------------------------------------------------------------ 注册（03）
+    # ------------------------------------------------------------------ 注册
 
     def register_handler(self, msg_type: int, cb: Handler) -> None:
-        """外部挂载点（如 03 的 BWProber 注册 0x50 tap）。注册后内置回声让位给外部实现。"""
+        """外部挂载点（如 BWProber 注册 0x50 tap）；注册后内置回声让位给外部实现。"""
         with self._lock:
             self._handlers[int(msg_type) & 0xFF] = cb
 
     def unregister_handler(self, msg_type: int) -> None:
         with self._lock:
             self._handlers.pop(int(msg_type) & 0xFF, None)
+
+    def set_downstream_tap(self, tap: Callable[[int, bytes], None] | None) -> None:
+        """下行 tap 挂载点：send 序列化后、交付传输层前回调（观测面，异常由 tap 自担）。"""
+        self._tap = tap
 
     # ------------------------------------------------------------------ 上行分发
 
@@ -72,7 +75,7 @@ class DataSession:
         else:
             self.stats["rx_unknown"] += 1
 
-        # epoch 观察：以自身为准继续服务，仅计数告警（§3.6.3，数据面不仲裁）
+        # epoch 观察：以自身为准继续服务，仅计数告警（数据面不仲裁 epoch）
         m_epoch = env.meta.get("epoch")
         if isinstance(m_epoch, int) and m_epoch and m_epoch != self.epoch_seen:
             if self.epoch_seen and m_epoch < self.epoch_seen:
@@ -100,7 +103,7 @@ class DataSession:
             with self._lock:
                 cb = self._handlers.get(MsgType.PROBE_UP)
             if cb is not None:
-                cb(env.meta, env.payload, rx_mono_ms)  # 03 BWProber 自己回声
+                cb(env.meta, env.payload, rx_mono_ms)  # BWProber 自己回声
             else:
                 self.send(MsgType.PROBE_ECHO, ref=env.ref, meta=dict(env.meta), payload=env.payload)
         else:
@@ -120,6 +123,8 @@ class DataSession:
                             seq=next(self._seq), ts_ms=self.clock.now_ms(),
                             meta=meta, payload=payload)
         self.stats["sent"] += 1
+        if self._tap is not None:
+            self._tap(mtype, buf)
         self._send_fn(mtype, buf)
 
     def send_error(self, code: str, detail: str) -> None:

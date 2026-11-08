@@ -66,7 +66,7 @@ class HostStats:
         self._reporter = reporter
         self._period = period_s
         self._sleep = sleep
-        self._clock = clock or MonoClock()  # F12：同会话单一 mono 基（app 注入，禁自建兜底漂移）
+        self._clock = clock or MonoClock()  # 同会话单一 mono 基（app 注入，禁自建兜底漂移）
         if psutil_mod is None:
             import psutil as psutil_mod
         self._psutil = psutil_mod

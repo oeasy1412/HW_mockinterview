@@ -1,4 +1,4 @@
-"""T7 验收：白名单断言全部正负例 + 令牌桶速率语义（FakeClock 零真实 sleep）+ 闸门/整形器。"""
+"""白名单断言全部正负例 + 令牌桶速率语义（FakeClock 零真实 sleep）+ 闸门/整形器。"""
 
 from __future__ import annotations
 
@@ -30,15 +30,15 @@ def test_media_only_rejects_everything_else() -> None:
 
 
 def test_exempt_whitelist() -> None:
-    assert EXEMPT_PORTS == frozenset({8000, 8800, 9300, 9301})
-    for port in (8000, 8800, 9300, 9301):
+    assert EXEMPT_PORTS == frozenset({8300, 8800, 9300, 9301})
+    for port in (8300, 8800, 9300, 9301):
         assert_exempt(port)
     for port in (9000, 9001, 80):
         with pytest.raises(RatelimitPolicyError):
             assert_exempt(port)
 
 
-# ---- TokenBucket（D7 签名 + clock 注入缝） ----
+# ---- TokenBucket（clock 注入缝） ----
 
 def test_burst_grant_then_wait() -> None:
     clock = FakeClock()
@@ -101,13 +101,13 @@ def test_default_burst_50ms() -> None:
     assert bucket.capacity_bytes == pytest.approx(50_000.0)
 
 
-# ---- 事件循环直跑（WeakNetShaper 异步 send；RateLimiter 用例随类删除，§6 登记） ----
+# ---- 事件循环直跑（WeakNetShaper 异步 send；RateLimiter 用例随类删除） ----
 
 def _run(coro):
     return asyncio.run(coro)
 
 
-# ---- WeakNetShaper（D7：set_profile/clear/send/stats + 积压记账） ----
+# ---- WeakNetShaper（set_profile/clear/send/stats + 积压记账） ----
 
 def _shaper(random_value: float = 0.99) -> tuple[WeakNetShaper, list[float], FakeClock]:
     sleeps: list[float] = []
@@ -167,8 +167,7 @@ def test_shaper_rate_limits_via_bucket() -> None:
 
 
 def test_shaper_zero_rate_clears_like_none() -> None:
-    """B2-01③ 0 语义归一：set_profile(0)=清除限速（与执行器 rate<=0→clear 同一口径），
-    None 同义；旧 RateLimiter 的 0=完全阻断语义已随类删除（D7 修订）。"""
+    """0 语义归一：set_profile(0)/None 均为清除限速（旧 0=完全阻断语义随 RateLimiter 删除作废）。"""
     shaper, sleeps, _ = _shaper()
 
     async def fake_send(data: bytes) -> None:
@@ -185,8 +184,7 @@ def test_shaper_zero_rate_clears_like_none() -> None:
 
 
 def test_shaper_set_profile_reuses_bucket_no_burst_refill() -> None:
-    """B2-01④/P2-9：同档重复刷新（TTL 续期场景）走 bucket.set_rate——突发不回满；
-    修复前每次 set_profile 新建桶，周期性回满突发（连续限速突跳）。"""
+    """同档重复刷新走 bucket.set_rate——突发不回满；修复前每次新建桶会周期性回满突跳。"""
     shaper, sleeps, _ = _shaper()
 
     async def fake_send(data: bytes) -> None:

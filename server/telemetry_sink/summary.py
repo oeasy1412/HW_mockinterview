@@ -1,7 +1,5 @@
-"""SummaryAggregator — 30s 滚动窗 summary.csv（§7.3 冻结 17 列）。
-
-定位 = live/console 视图；报告数字一律以 raw telemetry.jsonl 为准。行在窗滚动或
-close() 时落盘。dropped_msgs 取注入的 hub.dropped 快照。
+"""SummaryAggregator — 30s 滚动窗 summary.csv（冻结 17 列，窗滚动或 close() 落盘）。
+定位 = live/console 视图；报告数字一律以 raw telemetry.jsonl 为准。
 """
 
 from __future__ import annotations
@@ -56,6 +54,7 @@ class SummaryAggregator:
         self._dropped_provider = dropped_provider
         self._win = _Win()
         self._start_ms: float | None = None
+        self._start_wall_ms: float | None = None
         self._fh = None
         self._writer: csv.writer | None = None
 
@@ -74,6 +73,7 @@ class SummaryAggregator:
         w = self._win
         if self._start_ms is None:
             self._start_ms = ev.ts_ms
+            self._start_wall_ms = ev.wall_ts_ms  # 窗起点取墙钟（ts_ms 是进程内单调钟，不可 fromtimestamp）
         if ev.ts_ms - self._start_ms >= self._window_s * 1000.0:
             self._rotate()
         v = ev.value
@@ -105,7 +105,8 @@ class SummaryAggregator:
     def _rotate(self) -> None:
         w = self._win
         assert self._writer is not None
-        start = self._start_ms if self._start_ms is not None else 0.0
+        start = self._start_wall_ms if self._start_wall_ms is not None else \
+            (self._start_ms if self._start_ms is not None else 0.0)
         ws = datetime.fromtimestamp(start / 1000.0, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
         med = _pctl(w.applied, 0.5)
         self._writer.writerow([
@@ -127,6 +128,7 @@ class SummaryAggregator:
         self._fh.flush()
         self._win = _Win()
         self._start_ms = None
+        self._start_wall_ms = None
 
     def close(self) -> None:
         if self._fh is not None:

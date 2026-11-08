@@ -1,13 +1,5 @@
-"""Silero VAD + 句门控 SentenceGate：100ms 块多数表决 → open/close 事件。
-
-状态机（plan-drafts/02-dataplane.md §5.1，DP-3）：
-  CLOSED --连续 3 块有声(300ms)--> OPEN（sentence_id++，首个 open sid=1，0 保留）
-  OPEN   --连续 5 块静音(500ms tail)--> close 回 CLOSED
-  OPEN   --持续 >20s--> 强制收口（用块 ts_ms 判断）
-窗口径：512 样本/窗；块 1600 样本 = 3×512 + 64 余量滚动（每 8 块凑出 1 个第 4 窗，
-均值 3.125 窗/块 = 实时口径）；块 voiced = 多数窗 prob > thr。
-vad=None 时窗判定退化为 RMS 能量阈值（确定性，测试/无 torch 路径）。
-"""
+"""Silero VAD + 句门控 SentenceGate：状态机 CLOSED --连续 3 块有声(300ms)--> OPEN --连续 5 块静音(500ms tail)--> close，OPEN 超 20s 强制收口（用块 ts_ms）。
+窗口径：512 样本/窗、块 1600 样本滚动凑均值 3.125 窗/块；vad=None 退化为 RMS 阈值（确定性测试路径）。"""
 
 from __future__ import annotations
 
@@ -43,9 +35,13 @@ class SileroVAD:
     """silero-vad TorchScript 模型薄封装；512 样本 f32 窗 → 语音概率。"""
 
     def __init__(self) -> None:
+        import warnings
+
         import torch  # 懒加载：torch import ≈3s，能量路径不付
         from silero_vad import load_silero_vad
 
+        warnings.filterwarnings("ignore", category=FutureWarning,
+                                module=r"torch\.jit\._serialization")  # silero jit 加载弃用提示，纯噪音
         self._torch = torch
         self._model = load_silero_vad()
 
@@ -157,7 +153,7 @@ def _read_wav_s16le(path: str) -> bytes:
 def main(argv: list[str] | None = None) -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
-    ap = argparse.ArgumentParser(description="VAD smoke over wav（DP-3）")
+    ap = argparse.ArgumentParser(description="VAD smoke：对 wav 文件跑断句并统计句数")
     ap.add_argument("--wav", default="models/asr_paraformer/0.wav")
     ap.add_argument("--thr", type=float, default=0.5)
     args = ap.parse_args(argv)

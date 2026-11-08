@@ -1,10 +1,5 @@
-"""姿态平滑与迁移交叉淡入（02 计划 §6.2）。
-
-EmaSmoother：EMA 状态机，POSE_SYNC(0x13) 载荷 528B '<f4' 序列化，两端对称播种。
-CrossfadeBuffer：迁移窗口渲染前混合（client 进程内，UI 只画最终值）——窗口内按 ts
-就近(≤pair_tol_ms)配对 old/new 线性加权（new 权重 0→1），单源直达，窗口满→只留 new；
-乱序防护：丢弃 frame_seq < last_rendered_seq-2 的迟到帧。
-"""
+"""姿态平滑与迁移交叉淡入：EmaSmoother（EMA 状态机，0x13 载荷两端对称播种）+ CrossfadeBuffer（迁移窗口渲染前 old/new 线性混合，UI 只画最终值）。
+乱序防护：丢弃 seq < last_rendered_seq-2 的迟到帧。"""
 
 from __future__ import annotations
 
@@ -79,12 +74,15 @@ class CrossfadeBuffer:
         self._last_rendered_seq: int | None = None
         self._pending: dict[str, tuple[float, np.ndarray]] = {}  # src → 最近一帧 (ts, k)
 
-    def push(self, src: Src, k: np.ndarray, ts_ms: float, seq: int) -> np.ndarray | None:
-        """进一帧，返回渲染值；迟到帧（seq < last_rendered_seq-2）/窗口满后的 old → None。
+    def reset(self) -> None:
+        """清窗：跨迁移窗口复用前重置，否则上次窗口的 _t0/_closed 使新窗口淡入失效。"""
+        self._t0 = None
+        self._closed = False
+        self._last_rendered_seq = None
+        self._pending.clear()
 
-        配对：另一源最近一帧 |Δts| ≤ pair_tol_ms → 以 w=clamp(elapsed/window,0,1)
-        混合（old 权重 1-w、new 权重 w）；无配对 → 单源直达原样返回。
-        """
+    def push(self, src: Src, k: np.ndarray, ts_ms: float, seq: int) -> np.ndarray | None:
+        """进一帧返回渲染值：|Δts|≤pair_tol_ms 配对则按 w=clamp(elapsed/window,0,1) 混合，否则单源直达；迟到帧/窗口满后的 old → None。"""
         if src not in ("old", "new"):
             raise ValueError(f'src must be "old" or "new", got {src!r}')
         validate_keypoints(k)

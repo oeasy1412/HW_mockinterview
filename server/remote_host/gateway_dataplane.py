@@ -34,10 +34,7 @@ _POSE_DOWN_DEPTH = 2  # 下行关键点丢旧留新
 
 
 class DownlinkGate:
-    """下行门控：0x12 丢旧留新深度 2；其余不丢（容量保险 1024，超限丢弃+计数）。
-
-    host worker 线程经 loop.call_soon_threadsafe 投递，writer task 独占出站。
-    """
+    """下行门控：0x12 丢旧留新深度 2，其余不丢（容量 1024 超限丢弃+计数）；writer task 独占出站。"""
 
     def __init__(self, loop: asyncio.AbstractEventLoop, ws_send, on_drop) -> None:
         self._loop = loop
@@ -97,7 +94,7 @@ class DataplaneGateway:
         self.clock = clock or MonoClock()
         self.max_sessions = max_sessions
         self.sessions: dict[int, DataSession] = {}
-        self.on_session_open: Any = None  # 03：ServerApplier 挂钩
+        self.on_session_open: Any = None  # ServerApplier 挂钩
         self.on_session_close: Any = None
         self._server: Server | None = None
         self.drops = {"pose_down": 0, "downlink_overflow": 0, "bad_frames": 0, "bad_sessions": 0}
@@ -167,14 +164,16 @@ class DataplaneGateway:
         session.asr = AsrHost(self.pools, session.send, self.clock)
         session.score = ScoreHost(self.pools, session.send, self.clock)
         self.sessions[sid] = session
-        if self.on_session_open is not None:
-            self.on_session_open(session)
-        log.info("session %s open (applied_epoch=%s, reconnect=%s)",
-                 sid, env.meta.get("applied_epoch"), bool(env.flags & 0x01))
-        await conn.send(_accept_buf(sid, self.clock.wall_ms(), self.pools.warm_status(), session))
-
-        # ---- 帧循环
+        # 从注册起整体包 try/finally：accept 下发瞬间断开等异常也必须清 session、停 host 线程
+        # （否则 max_sessions=1 下后续连接永久 bad_session）；帧循环正常路径共用同一 finally。
         try:
+            if self.on_session_open is not None:
+                self.on_session_open(session)
+            log.info("session %s open (applied_epoch=%s, reconnect=%s)",
+                     sid, env.meta.get("applied_epoch"), bool(env.flags & 0x01))
+            await conn.send(_accept_buf(sid, self.clock.wall_ms(), self.pools.warm_status(), session))
+
+            # ---- 帧循环
             async for raw in conn:
                 rx_ms = self.clock.now_ms()
                 if not isinstance(raw, (bytes, bytearray)):

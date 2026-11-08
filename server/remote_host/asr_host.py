@@ -1,14 +1,5 @@
-"""AsrHost —— server 语音支路：每句一流 + 0x22/0x23/0x24 回流 + 双模型常驻指针切换。
-
-句生命周期：首个 AUDIO_UP 建 0x22/流；AUDIO_EOS 冲刷 0x24。ref 小于当前句 → 丢弃+计数。
-模型切换：apply 换指针；当前句继续用旧引擎（句首绑定），新句自然用新模型（句边界生效）。
-Opus：不做 host 级解码——AudioChunk(codec="opus", payload=0x20 原始组包) 直送引擎
-（common/codec OpusDecoder 单发限制 + 预置延迟见 common/engines/asr_engine._payload_f32）。
-
-推理线程（B2-09）：transcribe/close_sentence 全在 daemon worker 出队执行（照 ScoreHost
-模式）；handle_audio/handle_eos 只入队立即返回——ASR 解码不再阻塞事件循环（探测
-burst/心跳/快照与解码解耦）。队列无界（D10：音频丢 chunk=缺字，不设深度上限；
-句内保序由 FIFO 天然成立，stale-ref 守卫在消费端按入队序求值，语义与内联版一致）。
+"""AsrHost —— server 语音支路：每句一流 + 0x22/0x23/0x24 回流 + 双模型句边界热切换。
+生产者-消费者：解码在 daemon worker 线程（不阻塞共享事件循环）；无界无损音频队列（音频丢 chunk=缺字）。
 """
 
 import queue
@@ -35,7 +26,7 @@ class AsrHost:
         self._current_ref: int | None = None
         self._sentence_engine: Any = None
         self._last_text = ""
-        # 无界无损队列（D10）：入队项 ("audio"|"eos", env, rx_mono_ms)；None = stop 哨兵
+        # 无界无损队列：入队项 ("audio"|"eos", env, rx_mono_ms)；None = stop 哨兵
         self._q: "queue.Queue[tuple[str, Envelope, float] | None]" = queue.Queue()
         self._stop_ev = threading.Event()
         self._thread = threading.Thread(target=self._run, name="asr-host", daemon=True)
@@ -45,7 +36,7 @@ class AsrHost:
     # ------------------------------------------------------------------ 上行入口
 
     def handle_audio(self, env: Envelope, rx_mono_ms: float) -> None:
-        """只入队立即返回（B2-09）：解码在 worker，事件循环零阻塞。"""
+        """只入队立即返回：解码在 worker，事件循环零阻塞。"""
         self._q.put_nowait(("audio", env, rx_mono_ms))
 
     def handle_eos(self, env: Envelope, rx_mono_ms: float) -> None:
@@ -163,8 +154,7 @@ class AsrHost:
             return (time.perf_counter() - t0) * 1000
         eng = self.pools.asr.get(tier)
         if eng is None:
-            # 未预热档冷建走 ensure_asr（拿 pools 锁；B2-12——原裸调私有 _make_asr
-            # 并无锁写 pools.asr，与 ensure_* 语义分裂）
+            # 冷建必须经 ensure_asr 拿池锁
             eng = self.pools.ensure_asr(tier)
         self._engine = eng
         self.tier = tier

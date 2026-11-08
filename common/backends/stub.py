@@ -58,8 +58,7 @@ class SyntheticPoseBackend:
 
 
 class SyntheticASRBackend:
-    """脚本分句 ASR 桩：每 100ms 音频吃 1 个字符；句尾吐 final 并自增 sentence_id；
-    reset 清文本但 sentence_id 继续 +1（绝不归零）。"""
+    """脚本分句 ASR 桩：每 100ms 出 1 字符；reset 清文本但 sentence_id 继续 +1 绝不归零。"""
 
     def __init__(self, script: Sequence[str] = DEFAULT_SCRIPT) -> None:
         self._script = tuple(script)

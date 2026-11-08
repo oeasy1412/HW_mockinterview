@@ -1,12 +1,5 @@
-"""面试者 UI 服务器（DP-5）：:8800 仅 127.0.0.1 回环（计划 §5.3）。
-
-websockets 17.2 单栈：同端口经 process_request 出静态页，WS 升级 /ws 做事件下行。
-帧协议：
-- 文本帧 = 一条 JSON 事件（subtitle/placement/action/status/metric）
-- 二进制帧 = 1B kind + payload；kind 0x01=骨架 528B（33×4 float32 LE，x,y,z,visibility 归一化）、
-  0x02=缩略图 JPEG
-绑定断言：host != "127.0.0.1" → ValueError 拒启（面试者 UI 不出回环）。
-"""
+"""面试者 UI 服务器：:8800 仅 127.0.0.1 回环（host 断言拒启），websockets 单栈——同端口出静态页，WS /ws 做事件下行。
+帧协议：文本帧=一条 JSON 事件；二进制帧=1B kind + payload（0x01=骨架 528B float32 LE，0x02=JPEG 缩略图）。"""
 
 from __future__ import annotations
 
@@ -29,15 +22,8 @@ _JS_TYPE = "application/javascript"
 
 
 class UiEventBus:
-    """asyncio 原生 fan-out 广播：publish 一次投递到每个订阅者的有界队列。
-
-    B2-05 线程安全桥：bus 常在 loop 外构造（ClientApp.__init__），首个 loop 线程
-    publish 时惰性钉死 _loop/_loop_thread（对齐 TelemetryHub P0-D 先例）；此后
-    非 loop 线程的 publish/publish_binary 经 call_soon_threadsafe 回 loop 线程投递
-    —— _offer/_subs 恒在 loop 线程跑，消除跨线程 put_nowait 不写 self-pipe 的
-    丢唤醒与集合竞态。五处调用方（pose-pump/audio-pump/FSM/link-loop/ticker）
-    零改动。绑定前无 loop 上下文的裸调用（脚本/测试直投）保持直投语义。
-    """
+    """asyncio 原生 fan-out 广播：publish 一次投递到每个订阅者的有界队列（满丢最旧保最新）。
+    线程安全桥：首个 loop 线程 publish 惰性钉死 _loop，非 loop 线程经 call_soon_threadsafe 回投——_offer/_subs 恒在 loop 线程跑，避免丢唤醒与集合竞态。"""
 
     def __init__(self, queue_max: int = SUBSCRIBER_QUEUE_MAX) -> None:
         self._subs: set[asyncio.Queue[str | bytes]] = set()
@@ -68,6 +54,12 @@ class UiEventBus:
             raise ValueError(f"binary kind must fit u8, got {kind}")
         self._dispatch(bytes((kind,)) + bytes(payload))
 
+    def bind(self) -> None:
+        """在指定 loop 线程显式钉死所属 loop（必须在数据面线程首次 publish 前调用）。"""
+        if self._loop is None:
+            self._loop = asyncio.get_running_loop()
+            self._loop_thread = threading.get_ident()
+
     def _bind_loop(self) -> None:
         """惰性绑定所属 loop：首个 loop 线程 publish 钉死（构造方可能在 loop 外）。"""
         if self._loop is None:
@@ -97,13 +89,7 @@ class UiEventBus:
 
 
 class _FlushAbortTransport:
-    """把 ``transport.abort()`` 改为"先冲刷写缓冲再关闭"的薄代理。
-
-    websockets 的 protocol_handler 在握手阶段发完普通 HTTP 响应后立即
-    ``transport.abort()``（websockets/asyncio/server.py）；Windows Proactor 的写是
-    异步投递的，abort 会连同写队列里尚未发出的响应一起丢弃——浏览器/curl 只能看到
-    空响应。改为 close()（缓冲发完再关），另挂 1s 兜底强断防对端不收导致的悬挂。
-    """
+    """把 transport.abort() 改为"先冲刷写缓冲再关闭"的薄代理：Windows Proactor 写异步投递，abort 会丢掉未发出的 HTTP 响应（浏览器只见空响应）；另挂 1s 兜底强断防悬挂。"""
 
     def __init__(self, inner: asyncio.BaseTransport) -> None:
         self._inner = inner
@@ -127,12 +113,7 @@ class UiServerConnection(ServerConnection):
 
 
 class UIServer:
-    """websockets 单栈 HTTP + WS 服务器：静态页 + /ws 事件下行。
-
-
-    host 必须 "127.0.0.1"（构造即断言）；port 可配（传 0 取随机端口，serve 后
-    回填实际端口）。static_dir 默认 client/ui/static。
-    """
+    """websockets 单栈 HTTP + WS 服务器：静态页 + /ws 事件下行；host 必须 127.0.0.1，port=0 取随机端口。"""
 
     def __init__(
         self,

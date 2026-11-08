@@ -1,21 +1,5 @@
-""":9300 控制面链路 client 半部（03 计划 §6.2；D1 裁决对调后的心跳方向）。
-
-职责（装配说明遗留缝 #1 的逐条实现）：
-- 连接 :9300、(重)连即发 hello{session_id, epoch, tier, reason}；hello_ack → fsm.on_hello_ack；
-- 1s ping 循环（本端发起）：pong（携带 server 单调钟 ts）→ hub.on_pong(rtt) +
-  valve.on_ping + executor 钟差（offset = server − client 单调 ms，8 样本中位数 →
-  set_offset，健康度口径）；上轮 ping 未应答 → hub.on_ping_miss；
-- server 侧 ping（对端活性探测）原样回显 pong；server ping_loop 附带 bw_probe 快照 →
-  hub.on_probe（net.bw_probe 经 :9300 中继回灌，装配说明指定通道）；
-- 收 {cmd,...}：INJECT_WEAK_NET 在 loop 线程执行（ttl 定时器需要 loop）；
-  FORCE_TIER/SET_PLACEMENT 投 self.command_q 由 FSM 线程串行消化（router.apply 最长
-  阻塞 800ms，不得卡 ping/pong），resp 附 req_id 回传（console request Promise 匹配）；
-- fsm.describe() 变化即推 {t:"state"}（server 快照素材）；send_placement() 公告
-  {t:"placement"}（server attach_placement_sink → ServerApplier.apply）；
-- ws up/down → hub.on_control_ws（heartbeat_alive/dead 判据之一）。
-
-线程模型：run() 在 app 主 loop；send_placement 可从任意线程调（call_soon_threadsafe）。
-"""
+""":9300 控制面链路 client 半部（心跳方向对调：client 发起 1s ping 观测 server 活性）。
+重连发 hello；pong → rtt/钟差/valve；命令里 FORCE_TIER/SET_PLACEMENT 投 command_q 由 FSM 线程串行消化（router.apply 最长 800ms，不得卡 ping）；send_placement 可任意线程调。"""
 
 from __future__ import annotations
 
@@ -39,7 +23,7 @@ STATE_TICK_S = 0.1
 OFFSET_SAMPLES = 8
 
 #: 经本链路中继到 client FSM/执行器的命令（其余命令在 server 本地处置）。
-RELAY_CMDS = ("FORCE_TIER", "SET_PLACEMENT", "INJECT_WEAK_NET")
+RELAY_CMDS = ("FORCE_TIER", "SET_PLACEMENT", "INJECT_WEAK_NET", "NEXT_QUESTION")
 
 
 class ControlLink:
@@ -117,7 +101,7 @@ class ControlLink:
 
     def _hello(self) -> dict:
         reason = getattr(self._fsm.reason, "value", None) or self._fsm.reason or "EV_PERIODIC"
-        # F5：hello epoch 出口统一为 executor 已生效真相（安全阀高段重连不降级）；
+        # hello epoch 出口统一为 executor 已生效真相（安全阀高段重连不降级）；
         # executor 未装配时回退 fsm 视图
         ex = self._executor
         epoch = ex.epoch if ex is not None else self._fsm.epoch
@@ -150,9 +134,9 @@ class ControlLink:
         self._hub.on_pong(rtt)
         self._valve.on_ping()
         if first_after_reconnect:
-            self._valve.on_link_up()  # 重连 + 首个 pong 往返成功 → re-arm（§5）
+            self._valve.on_link_up()  # 重连 + 首个 pong 往返成功 → 安全阀 re-arm
         # 钟差样本 = server_ts − client 发送时刻（server 单调 − client 单调，含单向
-        # 上行偏差）；8 样本取中位喂 executor（健康度口径，F1：applied_ms 不再用钟差）
+        # 上行偏差）；8 样本取中位喂 executor（健康度口径，不参与 applied_ms 计算）
         self._offset_samples.append(server_ts - pending[1])
         if self._executor is not None and len(self._offset_samples) >= 3:
             mid = sorted(self._offset_samples)[len(self._offset_samples) // 2]
@@ -189,6 +173,14 @@ class ControlLink:
             # loop 线程执行：ttl 到期定时器经 asyncio task（executor._ttl_expire）
             try:
                 resp = self._executor.on_inject_weak_net(payload)
+            except Exception as e:  # noqa: BLE001
+                resp = {"resp": "nack", "payload": {"err": f"{type(e).__name__}: {e}"}}
+            await self._send(ws, {**resp, "req_id": rid})
+            return
+        if cmd == "NEXT_QUESTION":
+            # 题库轮换：同步落地的简单命令（无 ttl 定时器），经执行器委托装配回调
+            try:
+                resp = self._executor.on_next_question(payload)
             except Exception as e:  # noqa: BLE001
                 resp = {"resp": "nack", "payload": {"err": f"{type(e).__name__}: {e}"}}
             await self._send(ws, {**resp, "req_id": rid})

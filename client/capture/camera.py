@@ -1,8 +1,5 @@
-"""摄像头采集线程：CAP_DSHOW + 最新帧槽 + 预设热切换；device="null" 为 person.jpg 循环器。
-
-DP-3（plan-drafts/02-dataplane.md §5.1/§8）：无摄像头机器走 --null 主验收路径。
-帧产出口径 = common/backends/types.Frame（JPEG 载荷，frame_seq 全程连续单调）。
-"""
+"""摄像头采集线程：CAP_DSHOW + 最新帧槽（只覆写不积压）+ 预设热切换；device="null" 为 person.jpg 循环器（无摄像头主验收路径）。
+帧产出口径 = common/backends/types.Frame，frame_seq 全程连续单调。"""
 
 from __future__ import annotations
 
@@ -28,17 +25,7 @@ REOPEN_SECS = 1.0  # 摄像头拔出/打开失败后的重开间隔
 
 
 class CameraWorker(threading.Thread):
-    """采集线程（daemon=True，调用方 start()）。
-
-    cfg 键：
-      device       int | "null"，默认 "null"（person.jpg 循环器）
-      width/height/fps  预设 (640,480,30) / (320,240,15)
-      jpeg_quality 70
-      loop_image   null 模式循环图，默认 models/pose/person.jpg
-
-    最新帧槽语义：采集线程只覆写槽不积压，read_latest() 丢帧读。
-    异常不中断线程：log + error 计数，设备侧失败每 1s 自动重开（frame_seq 不断档）。
-    """
+    """采集线程（daemon=True，调用方 start()）；最新帧槽语义：只覆写不积压，read_latest() 丢帧读；设备失败每 1s 自动重开，frame_seq 不断档。"""
 
     def __init__(self, cfg: dict | None = None, clock: MonoClock | None = None) -> None:
         super().__init__(name="camera-worker", daemon=True)
@@ -62,7 +49,7 @@ class CameraWorker(threading.Thread):
         self._errors = 0
         self._loop_bgr: np.ndarray | None = None  # null 模式底图（按分辨率缓存）
         self._loop_key: tuple[int, int] | None = None
-        self._fps_ema: float | None = None  # 实测帧率（D10 ③：monitor 观测）
+        self._fps_ema: float | None = None  # 实测帧率（monitor 观测用）
         self._prev_ts_ms: float | None = None
 
     # ------------------------------------------------------------------ 公开接口
@@ -223,7 +210,7 @@ class CameraWorker(threading.Thread):
 def main(argv: list[str] | None = None) -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
-    ap = argparse.ArgumentParser(description="camera capture smoke（DP-3）")
+    ap = argparse.ArgumentParser(description="camera capture smoke：采集数秒并核对帧率漂移")
     ap.add_argument("--null", action="store_true", help="无摄像头：person.jpg 循环器")
     ap.add_argument("--device", type=int, default=None, help="真实摄像头索引（CAP_DSHOW）")
     ap.add_argument("--width", type=int, default=640)

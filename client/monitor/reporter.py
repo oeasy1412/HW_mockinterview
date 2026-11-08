@@ -1,8 +1,5 @@
-"""TelemetryClient — :9301 单向上报器（线程安全 emit，断链 ring 512 补发，重连退避 1..30s）。
-
-emit 可从后端线程调用（queue.Queue 桥接 asyncio run 循环）。seq 每端独立单调；
-断链时事件入 ring（maxlen=512，溢出丢最老计 dropped），重连后按序补发。
-"""
+"""TelemetryClient — :9301 单向上报器：线程安全 emit（queue.Queue 桥接 asyncio），断链事件入 ring 512、重连退避 1..30s 后按序补发。
+seq 每端独立单调；ring 溢出丢最老计 dropped。"""
 
 from __future__ import annotations
 

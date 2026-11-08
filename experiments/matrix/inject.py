@@ -1,16 +1,5 @@
-"""E4.2 inject.py —— 弱网注入直连工具（跑批/调试；04 计划 §6）。
-
-组装 INJECT_WEAK_NET 命令经 server:9300 下发后退出；ttl 到期自动清除（执行器定时器）。
---clear 发 rate_mbps=0（执行器：<=0 → WeakNetShaper.clear()）。
-只作用于数据面 :9000（铁律）；控制面 ping 看不到注入延迟，
-EV_RTT_UP 取 max(控制面 ping, 数据面探测回声)（03 定稿口径）。
-
-用法：
-  ...\\python.exe experiments\\matrix\\inject.py --control ws://192.168.50.1:9300 ^
-      --rate-mbps 1 --rtt-ms 40 --jitter-ms 15 --ttl 30
-  ...\\python.exe experiments\\matrix\\inject.py --control ws://192.168.50.1:9300 --clear
-  ...\\python.exe experiments\\matrix\\inject.py --profile net_1m --control ws://... --ttl 30
-"""
+"""inject.py —— 弱网注入直连工具：组装 INJECT_WEAK_NET 经 server:9300 下发后退出；--clear 发全零清除。
+只作用于数据面 :9000（永不限速 :9300/:9301）；用法见 argparse --help。"""
 
 from __future__ import annotations
 

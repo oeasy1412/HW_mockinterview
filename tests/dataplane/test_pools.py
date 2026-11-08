@@ -1,9 +1,4 @@
-"""EnginePools.ensure_* 懒建语义（B2-12 验收）：ensure_asr 补齐 + 锁内单实例。
-
-背景（02-server P1-4）：pose/asr 的 host.apply 未预热档曾裸调私有 _make_* 并无锁写
-dict——冷建绕锁。B2-12 后统一走 ensure_pose/ensure_asr（拿 pools._lock）。
-prefer_stub=True 全程合成桩，不加载真实模型。
-"""
+"""懒建语义：锁内单实例；prefer_stub=True 全程桩引擎。踩坑：旧路径裸调私有 _make_* 且无锁写 dict，冷建绕锁。"""
 
 from __future__ import annotations
 
@@ -32,8 +27,7 @@ def test_ensure_asr_lazy_builds_once() -> None:
 
 
 def test_ensure_asr_thread_safe_single_instance() -> None:
-    """锁内懒建：4 线程并发 ensure 同一档 → 恰一个引擎实例（裸写 dict 的旧路径
-    在此场景会重复冷建/竞态覆盖）。"""
+    """锁内懒建：4 线程并发 ensure 同一档 → 恰一个实例。"""
     pools = _empty_pools()
     out: list = []
     barrier = threading.Barrier(4)

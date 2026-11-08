@@ -1,4 +1,4 @@
-"""telemetry schema — kind 常量表 + 线模型。SDK（common/telemetry/，03 计划）从此 import。"""
+"""telemetry schema — kind 常量表 + 线模型。SDK（common/telemetry/）从此 import。"""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ TELEMETRY_KINDS: tuple[str, ...] = (
 
 _KIND_RE = re.compile(
     "^(?:" + "|".join(map(re.escape, TELEMETRY_KINDS)) + "|fault\\.[a-z0-9_]+)$"
-)  # 由 TELEMETRY_KINDS 单点生成（B2-03①，加 kind 只改 tuple）；fault.* 前缀开放（降级梯子/异常计数）
+)  # 由 TELEMETRY_KINDS 单点生成（加 kind 只改 tuple）；fault.* 前缀开放（降级梯子/异常计数）
 
 
 
@@ -33,7 +33,7 @@ class TelemetryEvent(BaseModel):
     branch: Branch | None = None  # host.*/placement.* 可为 None
     kind: str = Field(pattern=_KIND_RE)
     value: Union[float, dict[str, Any]]
-    session_id: str | None = None  # 全程不变（ID 连续性验收口径）
+    session_id: str | None = None  # 全程不变（ID 连续性口径）
 
     @classmethod
     def is_valid_kind(cls, kind: str) -> bool:

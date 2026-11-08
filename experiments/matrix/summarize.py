@@ -1,16 +1,5 @@
-"""E3.2 summarize.py —— 矩阵会话聚合（04 计划 §5 E3.2）。
-
-按 cell 切片遥测（cells_index.csv → run_id 定位 telemetry）→ 聚合列：
-  cell_id, tier_label, bw_target_mbps, device, uplink_mbps_mean, rtt_ctl_p50_ms,
-  rtt_data_p50_ms, pose_fps_p50, pose_infer_p50_ms, asr_rtf_p50, score_ms_p50,
-  applied_ms_p50, n_placement_changed, n_epoch_reject, subtitle_rollback_chars,
-  glitch_window_s, observed_tier
---params 提供则附 mincut_predicted_tier 与 match 列（实测 vs 预测不符 = 评审议题）。
-
-用法：
-  ...\\python.exe experiments\\matrix\\summarize.py --session experiments\\results\\<session> ^
-      [--params common\\costmodel\\params.toml]
-"""
+"""summarize.py —— 按 cell 切片遥测聚合为 summary.csv（列见 COLUMNS）。
+--params 提供则附 mincut_predicted_tier 与 match 列（实测 vs 预测不符 = 评审议题）。"""
 
 from __future__ import annotations
 

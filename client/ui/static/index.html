@@ -1,6 +1,6 @@
 <!doctype html>
-<!-- 面试者 UI（DP-5）：四区布局 = 字幕条 / 档位徽章 / 提示横幅 / 骨架canvas+缩略图叠加；
-     原生 JS 无框架，逻辑全在 app.js -->
+<!-- 面试者 UI：原生 JS 无框架，逻辑全在 app.js。
+     布局 = 顶部状态 / 档位徽章 / 题目条 / 评分面板 / 骨架canvas+缩略图+横幅+追问气泡 / 字幕条 -->
 <html lang="zh">
 <head>
 <meta charset="utf-8">
@@ -71,6 +71,38 @@
     from { opacity: 0; transform: translateY(6px); }
     to   { opacity: 1; transform: none; }
   }
+  #score-panel {
+    display: flex; align-items: center; gap: 10px; padding: 8px 14px;
+    border-top: 1px solid var(--line); background: var(--panel);
+    font-size: 13px; flex-wrap: wrap; min-height: 34px;
+  }
+  #score-panel .sp-label { color: var(--dim); font-weight: 600; }
+  #sp-hits { color: var(--text); display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  #sp-hits.none { color: var(--dim); }
+  .hit-chip {
+    border: 1px solid; border-radius: 999px; padding: 1px 10px;
+    font-size: 12.5px; background: rgba(255, 255, 255, 0.04);
+  }
+  .paren { color: #9aa0a6; font-size: 11.5px; }
+  #sp-dims { color: var(--cyan); font-variant-numeric: tabular-nums; }
+  #sp-flag.warn { color: var(--red); font-weight: 700; }
+  #question-bar {
+    display: flex; align-items: baseline; gap: 10px; padding: 8px 14px;
+    border-top: 1px solid var(--line); background: var(--panel); font-size: 13.5px;
+  }
+  #question-bar .qb-label { color: var(--dim); font-weight: 600; white-space: nowrap; }
+  #q-text { flex: 1; color: var(--text); }
+  #q-num { color: var(--dim); white-space: nowrap; font-variant-numeric: tabular-nums; }
+  #followup {
+    position: absolute; left: 50%; top: 20px; transform: translate(-50%, -8px);
+    background: var(--cyan); color: #06232a; font-weight: 600; font-size: 14.5px;
+    padding: 10px 22px; border-radius: 10px; opacity: 0; pointer-events: none;
+    transition: opacity .25s ease, transform .25s ease; max-width: 80vw;
+  }
+  #followup.good { background: var(--green); color: #052e12; }
+  #followup.mid  { background: var(--cyan); color: #06232a; }
+  #followup.bad  { background: var(--red); color: #fff; }
+  #followup.show { opacity: 1; transform: translate(-50%, 0); }
 </style>
 </head>
 <body>
@@ -86,12 +118,24 @@
     <span class="chip" id="chip-score">score: —</span>
     <span id="placement-reason"></span>
   </section>
+  <section id="question-bar">
+    <span class="qb-label">题目</span>
+    <span id="q-text">等待出题…</span>
+    <span id="q-num"></span>
+  </section>
+  <section id="score-panel">
+    <span class="sp-label">评分反馈</span>
+    <span id="sp-hits" class="none">采分点: —</span>
+    <span id="sp-dims">维度: —</span>
+    <span id="sp-flag"></span>
+  </section>
   <main>
     <div id="stage">
       <img id="thumb" alt="">
       <canvas id="skeleton" width="640" height="480"></canvas>
     </div>
     <div id="banner"><span id="banner-text"></span></div>
+    <div id="followup"></div>
   </main>
   <footer><div id="sub-text"></div></footer>
   <script src="/app.js"></script>

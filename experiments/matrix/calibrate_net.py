@@ -1,15 +1,5 @@
-"""E4.3 calibrate_net.py —— 限速校准用例（风险台账 R4：实验前 30s 校准，04 计划 §6）。
-
-逐档：下发 INJECT_WEAK_NET → 等 3s 稳态 → 采 --duration 秒的 net.bw_probe 吞吐与
-net.data_rtt_ms → 断言 measured ∈ [ratio_lo, ratio_hi]×rate 且
-data_rtt_p50 ∈ latency ± 3×jitter → 清除 → 输出表格。任一 fail → 退出码 5（阻断跑批）。
-
-手动段（iperf3 裸链路基线，流量不经应用层 shaper，只验裸链路）：
-  server:  iperf3 -s                       client:  iperf3 -c 192.168.50.1 -t 10 -R
-  client:  ping 192.168.50.1 -n 20         → host.net_up_mbps.baseline / 裸 RTT 记入 notes.md
-
---dry-run：模拟测量值走完断言与表格输出（MOCKINTERV_DRY_RUN=1 等价），零网络。
-"""
+"""calibrate_net.py —— 限速校准：逐档注入→采样吞吐/RTT→断言区间；任一 fail 退出码 5 阻断跑批。
+手动裸链路基线：server `iperf3 -s`，client `iperf3 -c <ip> -t 10 -R` 与 `ping -n 20`。"""
 
 from __future__ import annotations
 

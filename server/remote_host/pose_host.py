@@ -1,7 +1,5 @@
-"""PoseHost —— server 姿态支路：独立推理线程 + freshest-wins 队列 + EMA 平滑 + 0x12 回流。
-
-队列深度 2：put 满则丢最旧（被丢计入 DROP 统计）；0x13(to=server) 播种 EMA 状态。
-server 下行前过自身 EMA（与 client 对称，alpha 由 SYNC meta 带来，默认 0.35）。
+"""PoseHost —— server 姿态支路：独立推理线程 + freshest-wins 队列（深度 2 丢旧）+ EMA 平滑 + 0x12 回流。
+0x13(to=server) 播种 EMA 状态；下行前过自身 EMA（与 client 对称，alpha 由 SYNC meta 带来）。
 """
 
 from __future__ import annotations
@@ -95,7 +93,8 @@ class PoseHost:
                 log.exception("pose inference failed")
                 continue
             infer_ms = (time.perf_counter() - t0) * 1000 if infer_ms in (None, 0) else float(infer_ms)
-            queue_ms = max(0.0, rx_ms - ts_ms)
+            # 跨进程钟不可比：队列时延 = server 出队时刻 − server 收帧时刻（同一 MonoClock）
+            queue_ms = max(0.0, self.clock.now_ms() - rx_ms)
             det = pts is not None
             if det:
                 self._ema = pts if self._ema is None else \
@@ -121,8 +120,7 @@ class PoseHost:
         tier = assignment.tier
         if tier == self.tier and self._engine is self.pools.pose.get(tier, self._engine):
             return (time.perf_counter() - t0) * 1000
-        # 未预热档冷建走 ensure_pose（拿 pools 锁；B2-12——原裸调私有 _make_pose
-        # 并无锁写 pools.pose，与 ensure_* 语义分裂）
+        # 未预热档冷建走 ensure_pose（拿 pools 锁，防无锁写 dict 竞态）
         eng = self.pools.ensure_pose(tier)
         old = self._engine
         self._engine = eng

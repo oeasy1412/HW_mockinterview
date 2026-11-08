@@ -1,8 +1,8 @@
 "use strict";
 
-/* 面试者 UI 前端（DP-5）：原生 JS，无框架。
- * 连 ws://<location.host>/ws；文本帧=JSON 事件（subtitle/placement/action/status/metric），
- * 二进制帧=1B kind + payload。断线 1s 自动重连。 */
+/* 面试者 UI 前端：原生 JS，无框架。
+ * 连 ws://<location.host>/ws；文本帧=JSON 事件（subtitle/placement/action/status/
+ * metric/question/follow_up），二进制帧=1B kind + payload。断线 1s 自动重连。 */
 
 // ===== 协议常量 =====
 
@@ -24,8 +24,8 @@ const SKELETON_BYTES = 1 + POINTS * 4 * 4; // 529
 const COLOR_LOCAL = "#00e5ff";   // 双端颜色约定：本地=青
 const COLOR_REMOTE = "#ff9100";  // 远程=橙
 const RECONNECT_MS = 1000;
-const ACTION_COOLDOWN_MS = 10000; // 同 code 冷却去重窗口
-const ACTION_HIDE_MS = 5000;      // 横幅自动消隐
+const ACTION_COOLDOWN_MS = 0;       // 后端已边沿触发（改了才再报），前端不去重
+const ACTION_HIDE_MS = 1000;        // 检查卡片显示 1s（用户要求：快）
 const HIDE_VIS = 0.5;             // mean visibility 低于此值隐藏骨架
 
 // ===== DOM 与状态 =====
@@ -40,6 +40,7 @@ const bannerText = $("banner-text");
 const metricsEl = $("metrics");
 const reasonEl = $("placement-reason");
 const chips = { pose: $("chip-pose"), asr: $("chip-asr"), score: $("chip-score") };
+const spHits = $("sp-hits"), spDims = $("sp-dims"), spFlag = $("sp-flag");
 
 let ws = null;
 let curSentenceId = null;
@@ -80,6 +81,8 @@ function handleEvent(evt) {
     case "action": return onAction(evt);
     case "status": return onStatus(evt);
     case "metric": return onMetric(evt);
+    case "question": return onQuestion(evt);
+    case "follow_up": return onFollowUp(evt);
   }
 }
 
@@ -112,7 +115,7 @@ function onPlacement(evt) {
   if (br.pose && br.pose.backend) lastPoseBackend = String(br.pose.backend);
 }
 
-// 分支 chip 文案（对齐计划示例：pose:c1 本地 / asr:remote paraformer / score:local rubric）
+// 分支 chip 文案：pose:c1 本地 / asr:remote paraformer / score:local laya（档位随 placement 实时变化）
 function branchLabel(name, b) {
   if (!b) return `${name}: —`;
   const tier = String(b.tier ?? "—");
@@ -122,7 +125,7 @@ function branchLabel(name, b) {
   return `${name}:local ${tier}`;
 }
 
-// ③ 提示横幅：同 code 10s 冷却去重，显示 5s 自动消隐
+// ③ 提示卡片：后端边沿触发 + 持续违规 2s 重报，前端不去重；显示 1s 自动消隐
 function onAction(evt) {
   const now = performance.now();
   const last = actionCooldown.get(evt.code) ?? -Infinity;
@@ -165,6 +168,65 @@ function onMetric(m) {
   if (isFinite(m.score_infer_ms)) parts.push(`score ${m.score_infer_ms.toFixed(1)}ms`);
   if (isFinite(m.e2e_pose_ms)) parts.push(`e2e ${m.e2e_pose_ms.toFixed(1)}ms`);
   metricsEl.textContent = parts.join(" · ") || "—";
+  if (m.score) renderScore(m.score);
+}
+// ===== 出题条与面试官追问（题库轮换 + 评分驱动三档话术） =====
+
+function onQuestion(evt) {
+  $("q-text").textContent = evt.text || "—";
+  $("q-num").textContent = evt.total ? `第 ${evt.index}/${evt.total} 题` : "";
+}
+
+const FOLLOWUP_HIDE_MS = 6000;   // 追问气泡自动消隐
+let followupTimer = 0;
+
+function onFollowUp(evt) {
+  const el = $("followup");
+  // 追问里点名的采分点用它的专属颜色（与评分面板命中标签同色，视觉关联）
+  el.innerHTML = (evt.text || "").replace(/「(.+?)」/g,
+    (_m, label) => `「<span style="color:${colorFor(label)}">${label}</span>」`);
+  el.className = "show " + (evt.tier || "mid");
+  clearTimeout(followupTimer);
+  followupTimer = setTimeout(() => el.classList.remove("show"), FOLLOWUP_HIDE_MS);
+}
+
+// ===== 评分反馈渲染（laya/rule 统一出口 type:"metric" score 字段，app.py _on_score 发布）=====
+
+// 采分点预选颜色：按首次出现顺序分配（同题内各采分点必不同色，同一采分点恒同色）
+const HIT_COLORS = ["#4fc3f7", "#ffb74d", "#81c784", "#ba68c8", "#f06292", "#4db6ac", "#ffd54f", "#ef9a9a"];
+const labelColors = new Map();
+
+function colorFor(label) {
+  if (!labelColors.has(label)) labelColors.set(label, HIT_COLORS[labelColors.size % HIT_COLORS.length]);
+  return labelColors.get(label);
+}
+
+function renderScore(s) {
+  if (!s) return;
+  const hits = Array.isArray(s.choice) ? s.choice : [];
+  const hitConf = isFinite(s.confidence) ? `<span class="paren">（置信 ${(s.confidence * 100).toFixed(0)}%）</span>` : "";
+  spHits.className = hits.length ? "" : "none";
+  spHits.innerHTML = hits.length
+    ? '采分点: ' + hits.map((k) =>
+        `<span class="hit-chip" style="color:${colorFor(k)};border-color:${colorFor(k)}">${k}</span>`).join("") + hitConf
+    : "采分点: 暂未命中";
+  const dims = Object.entries(s.score || {});
+  const vals = dims.map(([, v]) => Number(v)).filter(isFinite);
+  const avg = vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : 0;
+  // 维度分着色：与追问三档阈值一致（≥3.5 绿 / 2.5~3.5 蓝 / <2.5 红）
+  spDims.style.color = !vals.length ? "var(--dim)"
+    : avg >= 3.5 ? "var(--green)"
+    : avg >= 2.5 ? "var(--cyan)"
+    : "var(--red)";
+  const confPct = isFinite(s.confidence) ? `<span class="paren">（置信 ${(s.confidence * 100).toFixed(0)}%）</span>` : "";
+  spDims.innerHTML = (dims.length
+    ? "维度: " + dims.map(([k, v]) => `${k} ${Number(v).toFixed(1)}`).join(" / ")
+    : "维度: —") + confPct;
+  const wrongProb = Number(s.wrong_prob);
+  // 偏题行恒显模型给出的真实错误概率；判错时红色警示，否则浅灰
+  const otPct = isFinite(wrongProb) ? `${(wrongProb * 100).toFixed(0)}%` : "—";
+  spFlag.textContent = s.off_topic ? `⚠ 偏题 ${otPct}` : `偏题 ${otPct}`;
+  spFlag.className = s.off_topic ? "warn" : "paren";
 }
 
 // ===== 二进制帧处理 =====

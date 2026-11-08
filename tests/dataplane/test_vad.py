@@ -1,8 +1,4 @@
-"""DP-3 VAD 验收：合成 PCM 驱动 SentenceGate 状态机 + SileroVAD 真模型冒烟。
-
-合成块走能量路径（vad=None，确定性）；真模型只用测试资产 0.wav。
-不依赖 sounddevice 设备。
-"""
+"""VAD 验收：合成 PCM 驱动 SentenceGate 状态机（能量路径，确定性）+ SileroVAD 真模型冒烟。"""
 
 from __future__ import annotations
 
@@ -130,8 +126,7 @@ def _load_wav() -> bytes:
 
 
 def test_silero_real_model_speech_majority_voiced() -> None:
-    """前 3s 实测画像：≈1s 前导静音 + 1s 连续语音 + 1s 混合（任务卡">0.6"的全段口径
-    在该资产上为 0.53，不成立）；改为断言语音密集段显著有声、前导静音不误触发。"""
+    """真模型：语音密集段显著有声，前导静音不误触发（全段口径 0.53 不成立，故不采用）。"""
     vad = SileroVAD()
     pcm = _load_wav()[: RATE * 3 * 2]
     ratios = []

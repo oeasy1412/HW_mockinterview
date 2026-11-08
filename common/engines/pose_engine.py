@@ -1,13 +1,4 @@
-"""PoseEngine：mediapipe Pose 封装（OQ2：双端复用同一批类，client/server 不得互相 import）。
-
-冒烟参数原样：mp.solutions.pose.Pose(model_complexity=c, static_image_mode=False,
-enable_segmentation=False, min_detection_confidence=0.5)，mediapipe==0.10.21。
-
-线程亲和：一个实例只在单线程使用（mediapipe 约束）——采集推理线程 / server
-解码线程各自持有独立实例，禁止跨线程共享。
-
-retier = close + 重建（首帧含初始化，c2≈332ms，由迁移窗口延长规则吸收，02 计划 §6.2）。
-"""
+"""PoseEngine：mediapipe Pose 封装（双端复用，client/server 不得互相 import）；单线程实例亲和，冒烟参数原样。"""
 
 from __future__ import annotations
 
@@ -23,10 +14,7 @@ VALID_COMPLEXITY = (0, 1, 2)
 
 
 class PoseEngine:
-    """单线程姿态推理引擎：estimate_bgr → (pts(33,4)f32 | None, infer_ms)。
-
-    线程亲和：一个实例只在单线程使用（mediapipe 约束）。
-    """
+    """单线程姿态推理引擎：estimate_bgr → (pts(33,4)f32 | None, infer_ms)。"""
 
     def __init__(self, complexity: int) -> None:
         self._complexity = _check_complexity(complexity)
@@ -46,12 +34,7 @@ class PoseEngine:
         return self._complexity
 
     def estimate_bgr(self, bgr: np.ndarray) -> tuple[np.ndarray | None, float]:
-        """单帧推理：BGR→RGB→process；pose_landmarks 为 None → (None, infer_ms)。
-
-        返回 (pts, infer_ms)：pts (33,4) float32 = x,y,z,visibility，np.clip 到 [0,1]
-        （visibility 同），validate_keypoints 通过；infer_ms 覆盖整个调用（含色彩
-        转换与 landmark 提取）。引擎已 close → RuntimeError。
-        """
+        """单帧推理：BGR→RGB→process；无人形 → (None, infer_ms)；clip 后过 validate_keypoints。"""
         if self._pose is None:
             raise RuntimeError("PoseEngine is closed")
         t0 = time.perf_counter()

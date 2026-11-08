@@ -1,22 +1,5 @@
-"""E5.1 check_env.py —— 八项自检（04 计划 §7；锁定端口 8000/8800/9000/9300/9301）。
-
-每项打印 `[PASS/FAIL/WARN/SKIP] N. 说明`；任何 FAIL → 退出码 1（阻断启动）；
-`--json` 输出机器可读结果（start 脚本判断用）。
-
-八项：
-  1 Python 与路径      版本 [3.10,3.12)；仓库根 ASCII；.venv 解释器
-  2 依赖与版本         requirements.lock 钉版比对；opencv-python 禁装断言；numpy==1.26.4
-  3 模型 sha256        models/manifest.json 全量流式复核；pose tflite 三件在位
-  4 端口占用           server: 8000/9000/9300/9301；client: 8800（LISTEN 即冲突，报 PID）
-  5 对端连通           ICMP ping + TCP 9000/8000；单机 --role both → 降级 WARN
-  6 限速白名单         预设 target=media；EXEMPT_PORTS 断言；ratelimit import 关系静态扫描
-                       （唯一合法调用点 client/control/executor.py；控制面/遥测面出现即 FAIL）
-  7 采集设备           摄像头出帧 + 默认麦克风；server 角色预期无 → SKIP；
-                       --skip-capture-check 跳过（E6.2 OBS 兜底配置专用）
-  8 防火墙规则         netsh 探测 MockIntv TCP 8000/9000/9300/9301 四条（缺 → WARN + 补救指引）
-
-用法：
-  ...\\python.exe scripts\\check_env.py --role server [--peer 192.168.50.2] [--json]
+"""check_env.py —— 八项环境自检（锁定端口 8300/8800/9000/9300/9301）；任何 FAIL 退出码 1 阻断启动。
+用法：...\\python.exe scripts\\check_env.py --role server [--peer 192.168.50.2] [--json]
 """
 
 from __future__ import annotations
@@ -44,8 +27,7 @@ SERVER_PORTS = [CONSOLE_PORT, MEDIA_DATA_PORT, CONTROL_PORT, TELEMETRY_PORT]
 CLIENT_PORTS = [CLIENT_UI_PORT]
 POSE_TFLITE = ["pose_landmark_lite.tflite", "pose_landmark_full.tflite",
                "pose_landmark_heavy.tflite"]
-# 钉版硬依赖（dist 名 → import 名）；heavy 组按角色要求"在位"（版本 presence-only，
-# 因 requirements.lock 为 wave1 占位，torch/mediapipe 系 wave2 终版再钉）
+# 钉版硬依赖（dist 名 → import 名）；heavy 组只查在位，版本以 requirements.lock 为准
 CORE_PINNED = {"numpy": "numpy", "opencv-contrib-python": "cv2",
                "pydantic": "pydantic", "psutil": "psutil", "websockets": "websockets",
                "networkx": "networkx", "av": "av"}
@@ -55,11 +37,7 @@ HEAVY = {"server": ["sherpa-onnx", "laya"],
 HEAVY_IMPORT = {"sherpa-onnx": "sherpa_onnx", "sounddevice": "sounddevice",
                 "pynput": "pynput", "mediapipe": "mediapipe", "laya": "laya"}
 IMPORT_NAME = {**CORE_PINNED, **HEAVY_IMPORT}
-# ratelimit 白名单静态扫描（E5.1 第6项，B2-01⑥ 收窄）：gate 类（RateLimiter 已删、
-# WeakNetShaper 降为参考实现）只许存在于 common/ratelimit 本体与 tests；生产整形
-# 单点 = client.app._LinkShaper（仅用 TokenBucket，不触 gate 类），运行时另有
-# _LinkShaper.set_profile 的 assert_media_only 守卫兜底。executor.py 死 import 已删，
-# 不再白名单。
+# 限速白名单静态扫描：gate 类只许 common/ratelimit 与 tests；生产整形单点 = client.app._LinkShaper（TokenBucket）
 RL_ALLOWED = (re.compile(r"^common[/\\]ratelimit[/\\]"),
               re.compile(r"^tests[/\\]"),
               re.compile(r"^scripts[/\\]check_env\.py$"))
@@ -88,8 +66,8 @@ class Checker:
 def check_1_python(c: Checker) -> None:
     v = sys.version_info
     ver = f"{v.major}.{v.minor}.{v.micro}"
-    if not ((3, 10) <= (v.major, v.minor) < (3, 12)):
-        ver += " (需 3.10–3.11.x)"
+    if not ((3, 11) <= (v.major, v.minor) < (3, 12)):
+        ver += " (需 3.11.x)"
     exe = sys.executable
     try:
         REPO_ROOT.as_posix().encode("ascii")
@@ -97,7 +75,7 @@ def check_1_python(c: Checker) -> None:
     except UnicodeEncodeError:
         repo_ascii = False
     in_venv = ".venv" in exe
-    ok = (3, 10) <= (v.major, v.minor) < (3, 12) and repo_ascii and in_venv
+    ok = (3, 11) <= (v.major, v.minor) < (3, 12) and repo_ascii and in_venv
     c.add("PASS" if ok else "FAIL", 1,
           f"python {ver} @ {exe} (ASCII path {'ok' if repo_ascii else 'BAD: ' + REPO_ROOT.as_posix()}, "
           f"venv {'ok' if in_venv else 'MISSING'})")
@@ -105,7 +83,7 @@ def check_1_python(c: Checker) -> None:
 
 def check_2_deps(c: Checker) -> None:
     problems: list[str] = []
-    # opencv-python 双装断言（smoke 坑 #4：双装互踩，只许 contrib）
+    # 踩坑：opencv-python 与 contrib 双装互踩，只许 contrib
     installed = set()
     for d in md.distributions():
         try:
@@ -232,13 +210,13 @@ def check_5_peer(c: Checker, peer: str | None) -> None:
               f"peer {peer}: {'+'.join(ok_msgs) or 'icmp fail'}；失败: {', '.join(fail_msgs)}"
               f"（对端服务未起时 tcp 探测失败属预期；icmp 不通查网线/IP）")
     else:
-        c.add("PASS", 5, f"peer {peer} icmp+tcp9000+tcp8000 ok")
+        c.add("PASS", 5, f"peer {peer} icmp+tcp{MEDIA_DATA_PORT}+tcp{CONSOLE_PORT} ok")
 
 
 def check_6_ratelimit_whitelist(c: Checker) -> None:
     problems: list[str] = []
     # (a) 端口常量与排除名单断言
-    if MEDIA_DATA_PORT != 9000 or EXEMPT_PORTS != {8000, 8800, 9300, 9301}:
+    if MEDIA_DATA_PORT != 9000 or EXEMPT_PORTS != {8300, 8800, 9300, 9301}:
         problems.append(f"policy 常量异常: media={MEDIA_DATA_PORT} exempt={sorted(EXEMPT_PORTS)}")
     for p in sorted(EXEMPT_PORTS):
         try:
@@ -281,7 +259,7 @@ def check_6_ratelimit_whitelist(c: Checker) -> None:
     if problems:
         c.add("FAIL", 6, "ratelimit whitelist: " + "; ".join(problems))
     else:
-        c.add("PASS", 6, "ratelimit whitelist ok (media only, 9300/9301/8000/8800 excluded)")
+        c.add("PASS", 6, "ratelimit whitelist ok (media only, 9300/9301/8300/8800 excluded)")
 
 
 def check_7_capture(c: Checker, skip: bool) -> None:
@@ -289,7 +267,7 @@ def check_7_capture(c: Checker, skip: bool) -> None:
         c.add("SKIP", 7, "camera/mic: no device check on server (expected, role=server)")
         return
     if skip:
-        c.add("SKIP", 7, "camera/mic: --skip-capture-check（E6.2 OBS/预录兜底配置）")
+        c.add("SKIP", 7, "camera/mic: --skip-capture-check（OBS/预录兜底配置）")
         return
     problems: list[str] = []
     try:
@@ -339,7 +317,7 @@ def main() -> None:
     ap.add_argument("--peer", help="对端 IP（双机部署）")
     ap.add_argument("--json", action="store_true", help="机器可读输出")
     ap.add_argument("--skip-capture-check", action="store_true",
-                    help="跳过第 7 项（E6.2 演示兜底配置专用，仅 client 角色）")
+                    help="跳过第 7 项（演示兜底配置专用，仅 client 角色）")
     args = ap.parse_args()
     c = Checker(args.role, args.json)
     check_1_python(c)

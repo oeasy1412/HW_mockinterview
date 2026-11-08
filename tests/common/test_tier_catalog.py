@@ -1,9 +1,4 @@
-"""档位目录单点守卫（B2-02）：档位串唯一属主 = common/schema/placement.py。
-
-- rule_shell 的 side→tier 常量是 schema 锁定元组的派生出口，⊆ 枚举即无漂移；
-- asr_engine 的合法档位集直接引用 schema 元组（同一对象，非第二份目录）；
-- schema C1/C2/C5 校验器与 l3_failback 只按常量判——任何人手写字面量漂移，这里先红。
-"""
+"""档位目录单点守卫：档位串唯一属主 = common/schema/placement.py，手写字面量漂移在此先红。"""
 
 from __future__ import annotations
 
@@ -76,6 +71,7 @@ def test_c5_server_score_forbids_client_tier() -> None:
 def test_l3_failback_uses_client_tier_constants() -> None:
     cfg = l3_failback_placement(epoch=7, origin_ts_ms=1.0)
     assert cfg.assignments["asr"].tier == ASR_CLIENT_TIER
-    assert cfg.assignments["score"].tier == SCORE_CLIENT_TIER
+    assert cfg.assignments["score"].tier == SCORE_SERVER_TIER  # L3 评分保模型：laya 本机推理
+    assert cfg.assignments["score"].side == "client"
     # 由常量构造即通过 schema 全量校验（含 C1/C2/C5）
     cfg.model_validate(cfg.model_dump())

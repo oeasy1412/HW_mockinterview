@@ -7,10 +7,7 @@ from typing import Callable
 
 
 class MonoClock:
-    """单调毫秒钟，进程起点≈0；clock 可注入供测试。
-
-    offset 在构造时取一次并冻结（wall_ms - now_ms 常数偏移）。
-    """
+    """单调毫秒钟（进程起点≈0），clock 可注入；wall 偏移构造时取一次并冻结。"""
 
     def __init__(
         self,
@@ -21,7 +18,7 @@ class MonoClock:
         self._time_fn = time_fn
         self._wall_fn = wall_fn
         self._t0 = time_fn()
-        # offset 构造时取一次并冻结（计划 §T2：offset_ms = wall*1000 - now_ms）
+        # offset 构造时取一次并冻结（offset_ms = wall*1000 - now_ms）
         self._offset_ms = wall_fn() * 1000.0 - (time_fn() - self._t0) * 1000.0
 
     def now_ms(self) -> float:

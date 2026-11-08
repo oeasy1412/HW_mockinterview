@@ -1,4 +1,4 @@
-"""T5 验收：Opus 往返 SNR≥20dB（互相关对齐后）、包数/码率锚点、flush 幂等清空、空输入。"""
+"""Opus 往返 SNR≥20dB（互相关对齐后）、包数/码率锚点、flush 幂等清空、空输入。"""
 
 from __future__ import annotations
 
@@ -14,8 +14,7 @@ def _sine_1s(rate: int = 16000, freq: float = 220.0) -> np.ndarray:
 
 
 def _snr_db(x: np.ndarray, y: np.ndarray) -> float:
-    """对齐后 SNR：Opus 编码 lookahead + 重采样引入 ~2ms 级时移，直接逐点比较会全错位。
-    FFT 互相关找最优 lag（±半窗），在重叠段按计划公式 10·log10(‖x‖²/‖x-y‖²) 计算。"""
+    """对齐后 SNR：Opus lookahead/重采样引入 ~2ms 时移，FFT 互相关找最优 lag 后按公式算。"""
     n = 1 << 17
     X = np.fft.rfft(x.astype(np.float64), n)
     Y = np.fft.rfft(y.astype(np.float64), n)

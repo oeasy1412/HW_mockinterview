@@ -1,9 +1,7 @@
-"""Gateway —— 三端口骨架（02 计划 §5.2）。
-
-:9000 数据面（本计划全归我）；:9300 控制 / :9301 遥测 → 03 填 ConnHandler。
-:8000（console 静态 + /api/snapshot + /healthz）唯一属主 = server/console_api.py
-（B2-11 归一：内置 HTTP 接缝已随集成收官摘除，本模块不再监听任何 HTTP 端口）。
+"""Gateway —— 三端口事件循环宿主：:9000 数据面 + :9300 控制 + :9301 遥测。
+:8300（console + API）唯一属主 = console_api，本模块不监听任何 HTTP 端口。
 """
+# 铁律：限速只施加于 :9000 媒体流；:9300/:9301 永不限速——弱网下观测与决策通道必须存活。
 
 from __future__ import annotations
 
@@ -29,7 +27,7 @@ ConnHandler = Callable[[Any], Any]  # async def handler(ws) —— 连接建立�
 
 
 class ServerConfig:
-    """dev_server.toml 反序列化（宽松：未知表忽略——03 的 [controlplane]/[probe] 共存）。"""
+    """dev_server.toml 反序列化（宽松：未知表忽略）。"""
 
     def __init__(self, raw: dict[str, Any]) -> None:
         server = raw.get("server", {})
@@ -51,6 +49,8 @@ class ServerConfig:
         }
         warm = raw.get("pose", {}).get("warm_tiers", ["c1", "c2"])
         self.pools_kwargs["pose_tiers"] = tuple(warm)
+        self.probe_alpha: float = float(raw.get("probe", {}).get("alpha", 0.3))
+        self.sink_results_dir: str = str(raw.get("sink", {}).get("results_dir", "experiments/results"))
 
 
 def load_server_config(path: str | Path) -> ServerConfig:
@@ -70,8 +70,9 @@ class Gateway:
         self._control_handler: ConnHandler | None = None
         self._telemetry_handler: ConnHandler | None = None
         self._stop_ev = asyncio.Event()
+        self._loop: asyncio.AbstractEventLoop | None = None  # run_async 钉死；stop 跨线程用
 
-    # ------------------------------------------------------------------ 03 挂载点
+    # ------------------------------------------------------------------ 挂载点
 
     def _get_hosts(self) -> tuple[Any, Any, Any] | None:
         sids = list(self.dataplane.sessions)
@@ -81,17 +82,18 @@ class Gateway:
         return s.pose, s.asr, s.score
 
     def serve_control(self, handler: ConnHandler) -> None:
-        """:9300 → 03 注入（连接建立后整体移交）。"""
+        """:9300 控制面回调（由装配方注入，连接建立后整体移交）。"""
         self._control_handler = handler
 
     def serve_telemetry(self, handler: ConnHandler) -> None:
-        """:9301 → 03 注入。"""
+        """:9301 遥测面回调注入。"""
         self._telemetry_handler = handler
 
     # ------------------------------------------------------------------ 运行
 
     async def run_async(self, ready: threading.Event | None = None) -> None:
         loop = asyncio.get_running_loop()
+        self._loop = loop
         self._stop_ev = asyncio.Event()
         for signame in ("SIGINT", "SIGTERM"):
             try:
@@ -122,7 +124,12 @@ class Gateway:
         log.info("gateway shut down")
 
     def stop(self) -> None:
-        if not self._stop_ev.is_set():
+        if self._stop_ev.is_set():
+            return
+        # Event.set 只能唤醒其 loop 内的 waiter；非循环线程必须经 call_soon_threadsafe
+        if self._loop is not None:
+            self._loop.call_soon_threadsafe(self._stop_ev.set)
+        else:
             self._stop_ev.set()
 
     def run(self, ready: threading.Event | None = None) -> None:

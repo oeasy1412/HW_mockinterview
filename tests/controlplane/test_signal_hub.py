@@ -1,4 +1,4 @@
-"""T6 单测：SignalHub 六信号（合成序列）、心跳判定、快照组装、MonitoredBackend 钩子。"""
+"""信号枢纽单测：SignalHub 六信号（合成序列）、心跳判定、快照组装、MonitoredBackend 钩子。"""
 
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ def _placement(pose=("server", "c2"), asr=("server", "paraformer-large-int8"),
                score=("server", "laya-322M"), epoch=1) -> PlacementConfig:
     fps = {"c2": 15, "c1": 15, "c0": 30}[pose[1]]
     params: dict = {"fps": fps}
-    # schema 冻结校验器：fps=15 ⟹ preset 只能 320x240（计划 §2.3 的 L0 640x480 与其冲突，
+    # schema 冻结校验器：fps=15 ⟹ preset 只能 320x240（与 L0 640x480 预设冲突，
     # 以 schema 为准 → fps15 不带 preset）
     if pose[0] == "client" and pose[1] == "c0":
         params["preset"] = "640x480"

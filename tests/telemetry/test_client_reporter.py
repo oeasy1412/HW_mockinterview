@@ -1,4 +1,4 @@
-"""T3 单测：TelemetryClient 上报/断链补发、BacklogSampler 窗口聚合、HostStats 发射。"""
+"""TelemetryClient 上报/断链补发、BacklogSampler 窗口聚合、HostStats 发射。"""
 
 from __future__ import annotations
 
@@ -128,7 +128,7 @@ def test_host_stats_emits_three_kinds() -> None:
     hs = HostStats(tc, period_s=0.01, psutil_mod=ps, clock=clock)
     hs.sample_once()  # 基准：记录 _last_io/_last_t
     ps.net_io_counters = lambda: _FakeIO(1000 + 1500, 2000 + 2500)  # 1s 内 +4000B
-    clock.ms += 1000.0  # 模拟 1s 前采样（HostStats 时基 ms，F12/B2-03④；§6 登记）
+    clock.ms += 1000.0  # 模拟 1s 前采样（HostStats 时基 ms）
     hs.sample_once()
     evs = tc._drain_outq()
     kinds = sorted(e.kind for e in evs)

@@ -1,12 +1,5 @@
-"""BranchRouter —— client 侧三支路放置执行器（DP-4，02 计划 §6）。
-
-apply(PlacementConfig) -> PlacementAck：epoch 单调检查；逐支路 diff（side/tier/params）；
-pose 双跑交叉淡入（0x13 EMA 迁移 + 300ms 窗口 + 延长/回滚）；asr 改订阅（句边界生效）；
-score 句边界原子切换；fail_l3 安全阀（epoch'=0x8000_0000|(epoch+1)，Reason.EV_FAILBACK）。
-
-数据流入口：feed_frame / feed_audio / on_sentence_open / on_sentence_close；
-回调出口（app.py 接 UI/host）：on_subtitle / on_pose / on_action / on_score / on_status。
-"""
+"""BranchRouter —— client 侧三支路放置执行器（状态机接缝）。
+apply：epoch 单调检查 + 逐支路 diff；pose 双跑交叉淡入、asr 句边界改订阅、score 句边界原子切换；fail_l3 安全阀 epoch'=0x8000_0000|(epoch+1)；数据流入口 feed_*、回调出口接 UI/host。"""
 
 from __future__ import annotations
 
@@ -19,7 +12,7 @@ from pydantic import BaseModel
 
 from common.backends.types import AudioChunk, Frame, Keypoints, ScoreResult, Transcription
 from common.schema.placement import (
-    PlacementConfig, l3_failback_placement, valve_epoch,
+    PlacementConfig, SCORE_SERVER_TIER, l3_failback_placement, valve_epoch,
 )
 from common.util.clock import MonoClock
 from common.util.logging import get_logger
@@ -44,7 +37,7 @@ _KEYPOINTS_SHAPE = (33, 4)
 
 
 def _build_sentence_gate():
-    """句门懒建（B2-06①）：SileroVAD 不可用（无 torch）时能量阈值确定性兜底。"""
+    """句门懒建：SileroVAD 不可用（无 torch）时能量阈值确定性兜底。"""
     from client.capture.vad import SentenceGate, SileroVAD
     try:
         return SentenceGate(SileroVAD())
@@ -74,21 +67,25 @@ class BranchRouter:
         asr_remote: Any = None,
         score_local: dict[str, Any] | None = None,  # tier -> ScoreBackend
         score_remote: Any = None,                   # RemoteScoreBackend
-        smoother: Any = None,      # EmaSmoother（W1）
-        crossfade: Any = None,     # CrossfadeBuffer（W1）
-        action_rules: Any = None,  # ActionRules（W1）
+        smoother: Any = None,      # EmaSmoother
+        crossfade: Any = None,     # CrossfadeBuffer
+        action_rules: Any = None,  # ActionRules
         anchor: SubtitleAnchor | None = None,
-        dispatcher: Any = None,    # SentenceDispatcher（W3）
+        dispatcher: Any = None,    # SentenceDispatcher
         sync_sender: Callable[[str, int, float], Any] | None = None,  # 0x13 (to, epoch, alpha)
         on_subtitle: Callable[[int, str | None, bool, float], None] | None = None,
         on_pose: Callable[[Keypoints, str], None] | None = None,      # (kpts, "local"|"remote")
         on_action: Callable[[str, str, float], None] | None = None,
         on_score: Callable[[ScoreResult], None] | None = None,
         on_status: Callable[[dict], None] | None = None,
-        sentence_gate: Any | None = None,  # 句门注入（测试桩）；None=首块音频懒建（B2-06①）
+        sentence_gate: Any | None = None,  # 句门注入（测试桩）；None=首块音频懒建
         kpts_uplink: Callable[[Keypoints, str, float], None] | None = None,  # (kp, tier, infer_ms)
+        rubric_provider: Callable[[], str] | None = None,  # 当前题评分口径（题库轮换单点）
+        score_client_async_submit: Callable | None = None,  # 本机 laya 异步提交缝（app 注入）
     ) -> None:
         self.clock = clock or MonoClock()
+        self._rubric_provider = rubric_provider or (lambda: "default")
+        self._score_client_async_submit = score_client_async_submit
         self._lock = threading.RLock()
         self._epoch = initial.epoch
         self.placement = initial
@@ -111,12 +108,21 @@ class BranchRouter:
         self.on_status = on_status
         self.sentence_gate = sentence_gate
         self.kpts_uplink = kpts_uplink
-        self._vad_state = "silence"  # VAD 状态机（B2-06① 自 app._audio_main 迁入）
+        self._vad_state = "silence"  # VAD 句门状态机（句边界语义归 router）
         self._window_cv = threading.Condition(self._lock)  # 迁移窗口等待（wait 释放锁）
-        # asr 运行态：句首绑定的引擎（句边界生效语义）
+        # asr 运行态：句首绑定的引擎（句边界生效语义）。
+        # 配置初始档可能不在预装注册表（app.py 只预装 ASR_CLIENT_TIER）→ 懒建补齐，
+        # 同 apply() 冷档路径；否则 feed_audio/close 静默拿 None 引擎（无字幕无评分无日志）。
         asg0 = initial.assignments["asr"]
-        self._asr_engine = (self.asr_local.get(asg0.tier) if asg0.side == "client"
-                            else self.asr_remote)
+        if asg0.side == "client":
+            be = self.asr_local.get(asg0.tier)
+            if be is None:
+                from client.backends_local.asr_local import LocalASRBackend
+                be = LocalASRBackend(asg0.tier)
+                self.asr_local[asg0.tier] = be
+            self._asr_engine = be
+        else:
+            self._asr_engine = self.asr_remote
         # score 运行态
         self._score_remote_submit: Callable | None = None
 
@@ -215,13 +221,14 @@ class BranchRouter:
     def _apply_pose_cross(self, cur: Any, new: Any) -> tuple[float, str]:
         """跨端迁移：0x13 EMA 迁移 + 双跑开窗；阻塞至胜者已定或 800ms 硬上限回滚。"""
         now = self.clock.now_ms()
-        t0 = time.perf_counter()
         self._pose_window_until = now + CROSSFADE_WINDOW_MS
         self._pose_window_deadline = now + CROSSFADE_HARD_CAP_MS
         self._pose_new_first_ts = None
         self._pose_window_result = None
         self._pose_pending_side = new.side
         self._pose_pending_tier = new.tier
+        if self.crossfade is not None:
+            self.crossfade.reset()  # 上次窗口的 _t0/_closed 残留会让本次淡入失效
         # 准备新端 + EMA 状态迁移（两端对称：迁出侧播种新实例）
         if new.side == "server":
             if self.pose_remote is not None:
@@ -297,7 +304,7 @@ class BranchRouter:
             return 0.0, DETAIL_SKIPPED
         t0 = time.perf_counter()
         cross = cur.side != new.side
-        # 半切换：当前句强制收口（字幕锚定 commit），sentence_id++（§3.6）
+        # 半切换：当前句强制收口（字幕锚定 commit），sentence_id++
         self._close_open_sentence(commit_anchor=True)
         if new.side == "client":
             be = self.asr_local.get(new.tier)
@@ -316,6 +323,11 @@ class BranchRouter:
     def _apply_score_at_boundary(self, cfg: PlacementConfig) -> None:
         asg = cfg.assignments["score"]
         if asg.side == "client":
+            # 本机 laya（385ms/句）走 in-flight 异步通道：不阻塞音频泵；超时仍回落 rubric
+            if asg.tier == SCORE_SERVER_TIER and self._score_client_async_submit is not None:
+                if self.dispatcher is not None:
+                    self.dispatcher.switch_remote(self._score_client_async_submit)
+                return
             be = self.score_local.get(asg.tier)
             if be is None:
                 from client.backends_local.score_local import LocalScoreBackend
@@ -395,7 +407,7 @@ class BranchRouter:
             return None
 
     def on_audio_chunk(self, c: AudioChunk) -> None:
-        """audio-pump 线程 → VAD 句门 + 语音支路（B2-06①：句边界语义归 router，
+        """audio-pump 线程 → VAD 句门 + 语音支路（句边界语义归 router，
         app 只喂 chunk）。状态机与 app 版逐行等价（close 块仍按 speech 喂）。"""
         if self.sentence_gate is None:
             self.sentence_gate = _build_sentence_gate()
@@ -410,7 +422,7 @@ class BranchRouter:
 
     def _maybe_upload_local_kpts(self, kp: Keypoints) -> None:
         """L2 语义：本地姿态档关键点上行（c0 本地渲染不上行；对账/遥测消费）。
-        B2-06② 自 app._on_pose 迁入——router 已知 placement/tier，app 只保留传输。"""
+        router 已知 placement/tier，故上行策略在此判定，app 只保留传输。"""
         if self.kpts_uplink is None:
             return
         try:
@@ -483,20 +495,20 @@ class BranchRouter:
         with self._lock:
             sid = self._sid
             text = self._close_open_sentence(commit_anchor=False, emit_final=True)
-            if self.dispatcher is not None:
-                # 短句/dedup 判定统一由 dispatcher 负责（skipped/dedup 计数在内）
-                self.dispatcher.on_sentence_close(sid, text, "default", self.clock.now_ms())
-            if self._score_pending_cfg is not None:
-                self._apply_score_at_boundary(self._score_pending_cfg)
-                self._score_pending_cfg = None
-            return text
+            rid = self._rubric_provider()
+            ts = self.clock.now_ms()
+            score_cfg = self._score_pending_cfg
+            self._score_pending_cfg = None
+        # 锁外提交评分：本机 laya ~385ms/句，不得持锁阻塞 pose feed_frame（30fps 共享此锁）
+        if self.dispatcher is not None:
+            # 短句/dedup 判定统一由 dispatcher 负责（skipped/dedup 计数在内）
+            self.dispatcher.on_sentence_close(sid, text, rid, ts)
+        if score_cfg is not None:
+            self._apply_score_at_boundary(score_cfg)
+        return text
 
     def _close_open_sentence(self, *, commit_anchor: bool, emit_final: bool = False) -> str:
-        """收口当前句。
-
-        commit_anchor=True：切换瞬间的半切换——旧端 partial 提交为锚（final 被锚遮蔽，
-        零回跳），final 不再上屏。commit_anchor=False：普通 VAD 收口——final 直通上屏。
-        """
+        """收口当前句；commit_anchor=True 为切换瞬间半切换——旧端 partial 固化为锚防回跳，final 不上屏；False 为普通 VAD 收口 final 直通。"""
         text = ""
         if not self._sid_open:
             return text
@@ -541,7 +553,6 @@ class BranchRouter:
                 self.smoother.alpha = float(env.meta.get("alpha", 0.35))
 
     def configure_score_remote(self, remote_submit: Callable | None) -> None:
-        """app.py 装配时注入远端评分提交函数。"""
         self._score_remote_submit = remote_submit
 
     # 观测 -----------------------------------------------------------------------

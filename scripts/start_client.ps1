@@ -1,17 +1,16 @@
-﻿# E5.3 start_client.ps1 —— 弱PC client 启动（含 check_env 门禁 + server 就绪探测）
-# 启动顺序纪律：server -> client -> 控制台 http://192.168.50.1:8000/
-# 演示兜底（摄头/麦克风不可用时）：python -m client --config configs\client_demo_video.toml --skip-capture-check
+﻿# start_client.ps1 —— 弱PC client 启动（check_env 门禁 + server 就绪探测）
+# 启动顺序：server -> client -> 控制台；摄头/麦克风不可用时加 --skip-capture-check 兜底
 
 param(
   [string]$Repo = "D:\mockinterview",
-  [string]$ServerHealth = "http://192.168.50.1:8000/healthz"
+  [string]$ServerHealth = "http://192.168.50.1:8300/healthz"
 )
 
 chcp 65001 | Out-Null
 $Py = "$Repo\.venv\Scripts\python.exe"   # 绝对路径，禁 py launcher
 
 if (-not (Test-Path "$Repo\configs\client_weak.toml")) {
-  Write-Error "缺 $Repo\configs\client_weak.toml（client 配置，模块计划交付物）——先落配置再启动"
+  Write-Error "缺 $Repo\configs\client_weak.toml（client 配置交付物）——先落配置再启动"
   exit 2
 }
 

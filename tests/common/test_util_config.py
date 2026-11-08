@@ -1,4 +1,4 @@
-"""T2 验收：config 三态 / load_model 字段错 / deep_merge 不可变 / resolve / ascii 断言。"""
+"""config 三态 / load_model 字段错 / deep_merge 不可变 / resolve / ascii 断言。"""
 
 from __future__ import annotations
 

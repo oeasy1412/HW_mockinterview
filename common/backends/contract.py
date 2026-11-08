@@ -1,8 +1,4 @@
-"""同签名契约测试基类：本地/远程桩互换的保证机制。
-
-混入类；self.make_backend() 由具体测试子类实现，返回被测后端。
-远程桩（02 计划）只需同样混入即可跑同一组用例。
-"""
+"""同签名契约测试基类：本地/远程桩互换的保证机制；self.make_backend() 由测试子类实现。"""
 
 from __future__ import annotations
 
@@ -70,7 +66,7 @@ class PoseBackendContract:
 
 
 class ASRBackendContract:
-    """ASR 后端契约（D6：transcribe → list[Transcription]，显式句生命周期）。"""
+    """ASR 后端契约：transcribe → list[Transcription]，显式句生命周期。"""
 
     def make_backend(self) -> Any:
         raise NotImplementedError
@@ -118,11 +114,7 @@ class ASRBackendContract:
 
 
 class ScoreBackendContract:
-    """评分后端契约。
-
-    P2-14：累积语义不在契约内——stub 句缓冲跨 score() 累积、真实引擎单句独立；
-    单句恰一次 score() 调用由 SentenceDispatcher 保证，路由器不得依赖累积行为。
-    """
+    """评分后端契约。累积语义不在契约内；单句恰一次 score() 由 SentenceDispatcher 保证。"""
 
     def make_backend(self) -> Any:
         raise NotImplementedError
@@ -131,7 +123,7 @@ class ScoreBackendContract:
         be = self.make_backend()
         r = be.score("我先做一个自我介绍，然后讲项目。", "q-self-intro")
         assert any(k in r.choice for k in ("自我介绍", "项目"))
-        assert r.sentence_id == 0  # 恒 0，dispatcher 盖章（D6）
+        assert r.sentence_id == 0  # 恒 0，dispatcher 盖章
 
     def test_off_topic_flag(self) -> None:
         be = self.make_backend()

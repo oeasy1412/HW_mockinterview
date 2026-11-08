@@ -14,7 +14,7 @@ def get_logger(name: str, level: str = "INFO") -> logging.Logger:
     logger.setLevel(getattr(logging, level.upper(), logging.INFO))
     if not any(getattr(h, "_mockinterview_std", False) for h in logger.handlers):
         handler = logging.StreamHandler(sys.stderr)
-        # Python 3.9+ StreamHandler 支持 encoding 参数（强制 UTF-8，绕开控制台默认 GBK）
+        # sys.stderr 是 TextIOWrapper：reconfigure 强制 UTF-8 绕开控制台默认 GBK；不可 reconfigure 的流静默回退。
         try:
             handler.stream.reconfigure(encoding="utf-8")  # type: ignore[union-attr]
         except (AttributeError, OSError, ValueError):

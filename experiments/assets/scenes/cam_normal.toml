@@ -1,6 +1,6 @@
 name = "cam_normal"
 duration_s = 120
-video_source = "camera"        # camera | 视频路径 | obs（EXT-3 capture 钩子）
+video_source = "camera"        # camera | 视频路径 | obs
 audio_source = ["assets/audio/q1_normal.wav", "assets/audio/q2_normal.wav", "assets/audio/q3_normal.wav"]
 questions = "assets/questions/governance.json"
 pose_tier = "c0"                  # 基线默认 c0（L3 形态）

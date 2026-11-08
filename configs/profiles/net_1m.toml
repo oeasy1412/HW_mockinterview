@@ -1,4 +1,4 @@
-# 1 Mbps 档（L2↔L3 迟滞 <0.15/>0.5 待校准区间；c2@15fps≈5.5Mbps 不可用区）
+# 1 Mbps 档（L1 降档线（1.2Mbps）下方；c2@15fps≈5.5Mbps 不可用区）
 [weaknet]
 target = "media"
 rate_mbps = 1

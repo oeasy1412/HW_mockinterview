@@ -1,4 +1,4 @@
-"""T7 单测：每规则触发/抖动/恢复对/立即型 + 优先级排序 + 限制位（§4.1 全表）。"""
+"""事件规则单测：每规则触发/抖动/恢复对/立即型 + 优先级排序 + 限制位（全表）。"""
 
 from __future__ import annotations
 
@@ -54,8 +54,8 @@ def test_bw_down_tier_dependent_bounds() -> None:
     assert r3.poll_rising_edges() is None
 
 
-def test_bw_up_d4_bounds() -> None:
-    # D4：L1→L0 升界 >8
+def test_bw_up_threshold_bounds() -> None:
+    # L1→L0 升界 >8
     r = _mk("L1")
     for i in range(101):
         r.update(_s(i * 0.1, bw_mbps=8.5))
@@ -116,13 +116,13 @@ def test_rtt_up_down_pair() -> None:
 
 def test_dev_overload_pose_fps() -> None:
     r = _mk()
-    for i in range(31):  # fps<18 持 3s
-        r.update(_s(i * 0.1, fps=15.0))
+    for i in range(31):  # fps<18 持 15s
+        r.update(_s(i * 0.5, fps=15.0))
     assert r.poll_rising_edges() == "EV_DEV_OVERLOAD:pose"
     assert r.restrictions()["pose"] == "overload"
-    # 恢复 fps>26 持 10s
-    for i in range(101):
-        r.update(_s(3.2 + i * 0.1, fps=28.0))
+    # 恢复 fps>22 持 30s
+    for i in range(121):
+        r.update(_s(16.0 + i * 0.5, fps=28.0))
     assert r.poll_rising_edges() == "EV_DEV_RECOVER:pose"
     assert r.restrictions()["pose"] is None
 
@@ -181,8 +181,8 @@ def test_svr_overload_three_conditions_and_hold() -> None:
 def test_priority_ordering_with_pending() -> None:
     r = _mk("L0")
     # 同 tick：BW_DOWN + RTT_UP + DEV_RECOVER:pose 同时成立
-    for i in range(101):
-        r.update(_s(i * 0.1, bw_mbps=5.0, rtt_ms=250.0, fps=30.0))
+    for i in range(121):
+        r.update(_s(i * 0.5, bw_mbps=5.0, rtt_ms=250.0, fps=30.0))
     assert r.poll_rising_edges() == "EV_BW_DOWN"  # BACKLOG > BW_DOWN
     assert r.poll_rising_edges() == "EV_RTT_UP"   # DEV_OVERLOAD 未成立时 RTT_UP 先于 BW_UP
     rest = r.pending()

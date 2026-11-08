@@ -1,7 +1,5 @@
 """:9301 遥测 WS 处理逻辑（挂载 Gateway.serve_telemetry(handler)）。
-
-入向：client 上报 JSON 行 → TelemetryEvent → hub.publish（不含回显给发送者）。
-出向：hub 扇出订阅事件给本连接（console 订阅即收）。
+入向 client 上报 → hub.publish；出向 hub 扇出订阅事件给本连接。
 """
 
 from __future__ import annotations
@@ -13,7 +11,10 @@ import websockets
 
 from common.schema.telemetry import TelemetryEvent
 from common.telemetry import wire_kind
+from common.util.logging import get_logger
 from .hub import TelemetryHub
+
+log = get_logger("telemetry.ws")
 
 
 def telemetry_handler(hub: TelemetryHub):
@@ -33,7 +34,7 @@ def telemetry_handler(hub: TelemetryHub):
         except websockets.exceptions.ConnectionClosed:
             pass
         except Exception:
-            pass
+            log.debug("telemetry rx loop failed", exc_info=True)
         finally:
             sender_task.cancel()
             hub.unsubscribe_q(q)
@@ -48,4 +49,4 @@ async def _pump(hub: TelemetryHub, q: asyncio.Queue, ws) -> None:
             ev = await q.get()
             await ws.send(ev.model_dump_json() + "\n")
     except Exception:
-        return
+        log.debug("telemetry pump ended", exc_info=True)

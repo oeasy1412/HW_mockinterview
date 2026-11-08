@@ -1,8 +1,5 @@
-"""ServerApplier —— server 侧 placement 执行半区（DP-4 §6.6）。
-
-apply(cfg) → 逐支路 diff（side==server 才归 server 管）→ host.apply；
-返回 per-branch 耗时 ms（None=无变化 skipped / 非本端），供 03 组 ACK 的 server 半段。
-数据面 host 不主动发 0x13（EMA 迁移由 client 发起，server 只被动播种）。
+"""ServerApplier —— server 侧 placement 执行半区：逐支路 diff → host.apply。
+返回 per-branch 耗时 ms（None=无变化/非本端）；host 不主动发 0x13（EMA 迁移由 client 发起）。
 """
 
 from __future__ import annotations

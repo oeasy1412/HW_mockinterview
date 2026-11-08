@@ -1,6 +1,5 @@
-"""ScoreHost —— server 评分支路：句队列（深度 4）+ 单线程推理 + 0x31 回流。
-
-队列满丢最旧并发 0x40 DROP_NOTICE（reason=backlog）；引擎在出队时绑定（句边界生效）。
+"""ScoreHost —— server 评分支路：句队列（深度 4 丢最旧并发 0x40 DROP_NOTICE）+ 单线程推理 + 0x31 回流。
+引擎在出队时绑定（句边界生效）。
 """
 
 from __future__ import annotations
@@ -78,9 +77,9 @@ class ScoreHost:
                 log.warning("score rubric missing for sid=%s", env.ref)
                 self.stats["errors"] += 1
                 continue
-            except Exception:  # noqa: BLE001
+            except Exception:  # noqa: BLE001 - 引擎层兜底只覆盖构造期；推理期异常若不在此捕获会终止 worker 线程
                 log.exception("score inference failed")
-                self.stats["errors"] += 1
+                self.stats["errors"] += 1  # 丢当前句保存活，后续语句继续处理
                 continue
             infer_ms = (time.perf_counter() - t0) * 1000
             result = dataclasses.replace(result, sentence_id=env.ref)

@@ -1,18 +1,5 @@
-"""E2.2 run_baseline.py —— Part A 单机基线 runner（L3 全本地形态，04 计划 §4）。
-
-流程：生成 run_id → 写 config_snapshot.toml → Popen 启动 client（env
-MOCKINTERV_PROFILE=1、MOCKINTERV_RUN_ID=<run_id>）→ 等 :8800 UI 200 → 每 10s 探测
-telemetry.jsonl 增长（防假跑）→ 到时 SIGTERM → 聚合 summary.csv → index.csv 行。
-
---dry-run：不启动任何进程，生成假 telemetry（已知分布）走同一聚合路径出
-summary.csv——聚合逻辑先行自测（§9.3 口径）；MOCKINTERV_DRY_RUN=1 等价。
-
-打点 kind 口径（与 ImplControl 2026-10-12 对齐；schema 冻结故扩展走 fault.* 前缀）：
-  pose.full=fault.pose_e2e_ms  pose.infer_ms(schema)  asr.first_partial=fault.asr_first_partial_ms
-  asr.decode=fault.asr_decode_ms  score.e2e=fault.score_e2e_ms  ui.render=fault.ui_render_ms
-
-依赖 [EXT-1/2/3] 管线就位后真实可用；此前 --dry-run 可先行验证聚合与预算核查。
-"""
+"""run_baseline.py —— Part A 单机基线 runner（L3 全本地）：启动 client→防假跑探测→聚合 summary.csv→index 行。
+--dry-run 生成假 telemetry 走同一聚合路径自测（MOCKINTERV_DRY_RUN=1 等价）。"""
 
 from __future__ import annotations
 
@@ -99,7 +86,7 @@ def write_summary(run_dir: Path, events: list[dict], scenes: list[str]) -> Path:
 
 
 def fake_events(scenes: list[str], per_scene_s: float) -> list[dict]:
-    """已知分布的假遥测（联调前自测聚合路径；数值量级取 §4.1 预期）。"""
+    """已知分布的假遥测（联调前自测聚合路径；数值量级取单机基线预期）。"""
     rng = random.Random(7)
     events: list[dict] = []
     n_frame = int(per_scene_s * 30)

@@ -1,4 +1,4 @@
-"""T5 验收：pack/unpack 精确往返、544B 线长、half 档、坏流负例、validate 负例。"""
+"""pack/unpack 精确往返、544B 线长、half 档、坏流负例、validate 负例。"""
 
 from __future__ import annotations
 

@@ -1,4 +1,4 @@
-"""T3 验收：kind 常量表/正则（含 fault.*）、负 seq、JSON 往返。"""
+"""kind 常量表/正则（含 fault.*）、负 seq、JSON 往返。"""
 
 from __future__ import annotations
 

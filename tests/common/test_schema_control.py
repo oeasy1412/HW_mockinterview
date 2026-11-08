@@ -1,4 +1,4 @@
-"""T3 验收：五消息 JSON 往返、判别联合解析、target 铁律。"""
+"""五消息 JSON 往返、判别联合解析、target 铁律。"""
 
 from __future__ import annotations
 

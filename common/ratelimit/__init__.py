@@ -1,8 +1,4 @@
-"""common.ratelimit — 端口白名单铁律 + 令牌桶 + 弱网整形参考实现。
-
-生产整形单点 = client.app._LinkShaper（B2-01②）；RateLimiter 死类已删
-（D7 修订，08 附录 E1）。
-"""
+"""common.ratelimit — 端口白名单铁律 + 令牌桶 + 弱网整形参考实现（生产整形单点 = client.app._LinkShaper）。"""
 
 from .bucket import TokenBucket
 from .gate import WeakNetShaper

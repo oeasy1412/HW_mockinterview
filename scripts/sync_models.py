@@ -1,15 +1,5 @@
-"""E5.4 sync_models.py —— 冒烟目录 → 仓库模型同步 + manifest 重生成（装机 runbook 一环）。
-
-目录映射（仓库布局与 smoke 不同名）：
-  <src>/asr/models/paraformer/*  → models/asr_paraformer/     （encoder/decoder int8 + tokens.txt）
-  <src>/asr/models/zipformer/*   → models/asr_zipformer14m/   （enc/dec/joiner int8 + tokens.txt）
-  <src>/laya/models/laya/*       → models/laya_multilingual/laya/（647MB，safetensors+tokenizer+config）
-  <src>/pose/.venv/Lib/site-packages/mediapipe/modules/pose_landmark/*.tflite → models/pose/
-  <src>/pose/person.jpg          → experiments/assets/images/person.jpg
-
-用法：
-  python scripts\\sync_models.py --src "D:/体系结构/smoke" [--repo D:/mockinterview]
-  python scripts\\sync_models.py --verify     # 部署机例行：manifest 全量 sha256 复核
+"""sync_models.py —— 冒烟目录 → 仓库模型同步 + manifest 重生成。
+用法：--src 指定冒烟根目录；--verify 只做 manifest 全量 sha256 复核（部署机例行）。
 """
 
 from __future__ import annotations
@@ -31,7 +21,7 @@ COPY_NAMES = {"config.json", "rl_agent_config.json", "README.md", ".gitattribute
 
 def parse_args() -> argparse.Namespace:
     ap = argparse.ArgumentParser(description="模型同步 + manifest（--verify 只复核）")
-    ap.add_argument("--src", default=r"D:/体系结构/smoke", help="smoke 素材根目录")
+    ap.add_argument("--src", required=True, help="smoke 素材根目录")
     ap.add_argument("--repo", default=str(REPO))
     ap.add_argument("--verify", action="store_true", help="只做 manifest 全量 sha256 复核")
     return ap.parse_args()

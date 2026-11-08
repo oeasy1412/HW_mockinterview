@@ -11,9 +11,7 @@ from pydantic import BaseModel, Field, TypeAdapter, model_validator
 from ..schema.placement import Branch
 from ..util.config import ConfigError
 
-# R_bps 上行带宽表（§2.3/§4.5 定稿）——单点真相（B2-04）：monitor.snapshot 的
-# BranchLoad.R_bps 与 rule_shell 的 BUDGET 预算同引此表。params.toml 入库随 Part B
-# profiling 回填（02-xcut F14g），届时迁入参数文件。
+# R_bps 上行带宽表（基础架构.md §5.5）：snapshot.R_bps 与 rule_shell BUDGET 同引；数值待实测校准后迁入参数文件。
 POSE_R_MBPS_SERVER: dict[str, float] = {"c2": 5.5, "c1": 2.1, "c0": 0.6}
 _POSE_R_MBPS_CLIENT_KP = 0.127  # client 关键点上行（c1/c2）
 ASR_R_MBPS_SERVER = 0.024       # Opus 24k 音频上行；本地转写不上行
@@ -22,7 +20,7 @@ ASR_R_MBPS_SERVER = 0.024       # Opus 24k 音频上行；本地转写不上行
 def pose_r_mbps(side: str, tier: str) -> float:
     """pose 支路上行速率（Mbps）。server 按档位表；client 仅关键点上行（c0=0）。"""
     if side == "server":
-        return POSE_R_MBPS_SERVER.get(tier, 2.1)
+        return POSE_R_MBPS_SERVER[tier]  # 未知档显式报错，禁止静默回落
     return 0.0 if tier == "c0" else _POSE_R_MBPS_CLIENT_KP
 
 
@@ -111,8 +109,7 @@ def load_params(path: str | Path | None = None) -> CostParams:
 
 
 def load_params_toml(data: str | bytes, *, complete: bool = True) -> CostParams:
-    """测试内联 TOML 直载。文件格式：[meta] + 顶层支路表（[pose]/[asr]/[score]），
-    适配为 CostParams.branches 结构；ValidationError 原样抛。"""
+    """测试内联 TOML 直载：[meta] + 顶层支路表适配为 branches；complete=False 跳过三支路齐备整体校验。"""
     text = data.decode("utf-8") if isinstance(data, bytes) else data
     try:
         parsed = tomllib.loads(text)

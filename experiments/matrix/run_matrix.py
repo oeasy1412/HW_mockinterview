@@ -1,19 +1,5 @@
-"""E3.1 run_matrix.py —— Part B 实验矩阵 runner（04 计划 §5）。
-
-矩阵：切分 3 配置（manual_L3 / manual_L0 / static_opt）× 带宽 4 档 × 设备 2 = 24 cell。
-一切命令经 server:9300 控制通道下发（server 按 target 中继到 client）；
-static_opt = 离线 min-cut 解一次 → SET_PLACEMENT 固定（D8：第 4 周承重墙，不依赖在线决策器）。
-
---dry-run：只打印逐 cell 执行计划退出（含 static_opt 的本地求解结果），零网络——
-联调窗口前的自测口径（§9.3：所有 runner 可用 --dry-run 先行自测）。
-环境变量 MOCKINTERV_DRY_RUN=1 等价 --dry-run。
-
-用法：
-  ...\\python.exe experiments\\matrix\\run_matrix.py ^
-      --plan experiments\\matrix\\plan_smoke.csv ^
-      --server ws://192.168.50.1:9300 --health http://192.168.50.1:8000/healthz ^
-      --results experiments\\results [--dry-run]
-"""
+"""run_matrix.py —— Part B 实验矩阵 runner（3 切分配置 × 4 带宽 × 2 设备 = 24 cell）。
+一切命令经 server:9300 控制通道下发（server 按 target 中继）；--dry-run 零网络打印执行计划自测。"""
 
 from __future__ import annotations
 import argparse
@@ -43,7 +29,7 @@ def parse_args() -> argparse.Namespace:
     ap = argparse.ArgumentParser(description="Part B 实验矩阵 runner（24 cell）")
     ap.add_argument("--plan", required=True, help="plan CSV（cell_id,tier,bw_profile,client_device,duration_s,repeats）")
     ap.add_argument("--server", default="ws://192.168.50.1:9300", help="控制通道（统一入口）")
-    ap.add_argument("--health", default="http://192.168.50.1:8000/healthz")
+    ap.add_argument("--health", default="http://192.168.50.1:8300/healthz")
     ap.add_argument("--results", default="experiments/results")
     ap.add_argument("--bw-dir", default="configs/profiles")
     ap.add_argument("--params", default="common/costmodel/params.toml",
@@ -101,9 +87,7 @@ async def check_telemetry(server: str) -> bool:
 
 
 def static_opt_placement(params_path: Path, bw_mbps: float) -> dict:
-    """离线 min-cut 解一次（EXT-5）→ SET_PLACEMENT patch。求解器档位映射：
-    pose client→c1@30fps / server→c2@15fps；asr client→zipformer / server→paraformer
-    （C1 耦合，params.toml 注释口径）；score 两端→laya-322M。"""
+    """离线 min-cut 解一次 → SET_PLACEMENT patch（不依赖在线决策器）。"""
     from common.costmodel.params import load_params
     from common.costmodel.solver import MonitorSnapshot, solve_min_cut
     params = load_params(params_path)
@@ -127,6 +111,8 @@ async def run_cell(cs: ControlSession, cell: dict, rep: int, session_dir: Path,
     """单 cell 执行：BEGIN → 放置 → 注入 → 等待 → 清除 → END。返回 cell 记录。"""
     cell_id = cell["cell_id"] if cell["repeats"] <= 1 else f"{cell['cell_id']}-r{rep}"
     run_id = f"{make_run_id('cell')}_{cell_id}"
+    cell_dir = session_dir / run_id
+    cell_dir.mkdir(parents=True, exist_ok=True)
     bw_mbps = 1000.0 if cell["bw_profile"] == "net_open" \
         else float(load_net_profile(cell["bw_profile"], args.bw_dir).get("rate_mbps", 0))
     record = {"run_id": run_id, "cell_id": cell_id, "tier": cell["tier"],

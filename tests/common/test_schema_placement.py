@@ -1,4 +1,4 @@
-"""T3 验收：合法配置 / 各约束负例 / epoch 助手 / merged_onto / l3_failback。"""
+"""合法配置 / 各约束负例 / epoch 助手 / merged_onto / l3_failback。"""
 
 from __future__ import annotations
 
@@ -115,7 +115,7 @@ def test_merge_epoch() -> None:
 
 
 def test_valve_epoch_formula_and_high_band_never_returns_low() -> None:
-    """P0-A：高位命名空间公式唯一属主 + 一旦进高段不再回低位。"""
+    """高位命名空间公式唯一属主 + 一旦进高段不再回低位。"""
     assert EPOCH_VALVE_BIT == 0x8000_0000
     assert valve_epoch(0) == 0x8000_0001
     assert valve_epoch(42) == 0x8000_0000 | 43
@@ -157,5 +157,5 @@ def test_l3_failback_placement() -> None:
     assert p.assignments["asr"].side == "client"
     assert p.assignments["asr"].tier == "zipformer-zh-14M-int8"
     assert p.assignments["score"].side == "client"
-    assert p.assignments["score"].tier == "rubric"
+    assert p.assignments["score"].tier == "laya-322M"
     assert p.reason.value == "EV_FAILBACK"  # 构造即过整体校验器

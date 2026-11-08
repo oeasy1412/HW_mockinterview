@@ -1,4 +1,4 @@
-"""字节令牌桶（D7：签名按 04 计划 E4.1；clock 为测试注入缝，关键词-only 不改文档签名）。"""
+"""字节令牌桶（clock 为测试注入缝，关键词-only 不改文档签名）。"""
 
 from __future__ import annotations
 
@@ -10,8 +10,7 @@ _EPS = 1e-9  # 令牌比较容差：单调钟 float 漂移可致 tokens 差 1e-1
 
 
 class TokenBucket:
-    """速率=字节/秒，容量=突发上限（缺省 max(1500, 50ms×速率)，压排队延迟）。
-    acquire_wait 只查询+扣减不睡眠：调用方负责实际 sleep/重试（便于异步）。"""
+    """字节令牌桶：速率=字节/秒，容量=突发上限（缺省 max(1500, 50ms×速率)）；acquire_wait 只查询+扣减不睡眠。"""
 
     def __init__(
         self,
@@ -63,6 +62,10 @@ class TokenBucket:
         """返回需等待秒数；0=立即可发（此时已扣减）。不足时不扣减。"""
         if n_bytes < 0:
             raise ValueError(f"n_bytes must be >= 0, got {n_bytes}")
+        if n_bytes > self._capacity:
+            raise ValueError(
+                f"n_bytes {n_bytes} 超过桶容量 {self._capacity}，永远无法满足；请按 capacity 分块取令牌"
+            )
         self._refill()
         if self._tokens >= n_bytes - _EPS:
             self._tokens = max(0.0, self._tokens - n_bytes)

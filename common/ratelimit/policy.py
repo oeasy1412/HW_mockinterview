@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 MEDIA_DATA_PORT = 9000  # 唯一限速对象（锁定端口案）
-CONSOLE_PORT, CLIENT_UI_PORT, CONTROL_PORT, TELEMETRY_PORT = 8000, 8800, 9300, 9301
-EXEMPT_PORTS = frozenset({8000, 8800, 9300, 9301})
+# 端口角色：8300=server 托管的切分控制台；8800=client 面试者 UI（仅回环）
+CONSOLE_PORT, CLIENT_UI_PORT, CONTROL_PORT, TELEMETRY_PORT = 8300, 8800, 9300, 9301
+EXEMPT_PORTS = frozenset({8300, 8800, 9300, 9301})
 
 
 class RatelimitPolicyError(RuntimeError):

@@ -1,13 +1,12 @@
-﻿# E5.3 start_server.ps1 —— 强PC server 启动（含 check_env 门禁）
-# 启动顺序纪律：server -> client -> 控制台 http://192.168.50.1:8000/
-# 前置（首次装机）：install_offline.ps1 -> sync_models.py -> seed_pose_models.py -> check_env 全 PASS
+﻿# start_server.ps1 —— 强PC server 启动（含 check_env 门禁）
+# 启动顺序：server -> client -> 控制台；首次装机前置四步脚本全 PASS
 
 param([string]$Repo = "D:\mockinterview")
 
 chcp 65001 | Out-Null
 $Py = "$Repo\.venv\Scripts\python.exe"   # 绝对路径，禁 py launcher（注册表已损坏）
 
-$Config = "$Repo\configs\server.toml"   # 生产档（模块计划交付物）
+$Config = "$Repo\configs\server.toml"   # 生产档配置
 if (-not (Test-Path $Config)) {
   if (Test-Path "$Repo\configs\dev_server.toml") {
     $Config = "$Repo\configs\dev_server.toml"   # 单机回环开发档回退

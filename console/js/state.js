@@ -10,7 +10,6 @@ export function createStore() {
   return {
     get snapshot() { return snapshot; },
     setSnapshot(s) { snapshot = s; emit(); },
-    pushEvent(ev) { emit(); },
     ring(key, t, v) {
       const r = rings[key] = rings[key] || [];
       r.push([t, v]);

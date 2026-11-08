@@ -1,8 +1,4 @@
-"""DP-2/DP-W* 验收：进程内回环 —— 真实 WS 栈 + 桩引擎（prefer_stub，确定性）。
-
-覆盖：握手/ACCEPT、probe 回声、音频 e2e（0x22/0x23/0x24）、姿态 e2e（0x10→0x12）、
-评分 e2e（0x30→0x31）、未知 type 跳帧、第二会话拒绝、link 队列策略。
-"""
+"""数据面验收：进程内回环 —— 真实 WS 栈 + 桩引擎（prefer_stub，确定性）。"""
 
 from __future__ import annotations
 
@@ -75,9 +71,7 @@ def _server(rx: _Rx, *, prefer_stub: bool = True) -> tuple[Gateway, int]:
     gw.pools.asr["paraformer-large-int8"] = gw.pools._make_asr("paraformer-large-int8")
     gw.pools.asr["zipformer-zh-14M-int8"] = gw.pools._make_asr("zipformer-zh-14M-int8")
     gw.pools.score["rubric"] = gw.pools._make_score("rubric")
-    # P0-C（§6 登记改写）：旧裸 Gateway 不挂 prober = 钉死错误装配（session 内置回声
-    # 支路）。改挂生产装配——on_session_open 注册 BWProber（对齐 server/__main__.py），
-    # roundtrip 从此验证 prober 已注册仍回声的真路径。
+    # 踩坑：裸 Gateway 不挂 prober，钉死错误装配；改挂生产装配对齐 __main__。
     prober = BWProber()
     gw.dataplane.on_session_open = lambda s: prober.register(s)
     gw.serve_in_thread()
@@ -156,9 +150,7 @@ def test_audio_e2e_stub(link, rx) -> None:
         assert link.send_audio_up(1, silence, vad="speech", pcm_ms=100)
     ready = rx.of_type(MsgType.ASR_READY_DOWN)
     assert link.send_audio_up(1, b"", vad="close", eos=True)
-    # 竞态加固（b1 报告登记，非 §6 原名单）：partial 计数原先在首个 drain 唤醒即盘点，
-    # 与链路批次投递竞速（P0-C 回声时序扰动后间歇 <10）。改为等 0x24 final 静默点再
-    # 盘点——断言语义不变（20 块 → ≥10 partial）。
+    # 踩坑：partial 计数曾与批次投递竞速间歇失败，改为等 0x24 后再盘点。
     finals = rx.of_type(MsgType.ASR_FINAL_DOWN, timeout=5)
     partials = [e for e in rx.items if e.type == MsgType.ASR_PARTIAL_DOWN]
     assert len(partials) >= 10, f"partials={len(partials)}"
@@ -220,7 +212,7 @@ def test_second_session_rejected(stack, rx, link) -> None:
     lk.close()
 
 def test_link_queue_policies() -> None:
-    """无网络：三队列策略表（§3.5）。"""
+    """无网络：三队列策略表。"""
     lk = DataPlaneLink("ws://127.0.0.1:1/ws", 1)
     for i in range(70):  # audio 上限 64：丢最旧 6 + fault 计数
         assert lk.send(MsgType.AUDIO_UP, ref=i, meta={"codec": "pcm-256k", "pcm_ms": 100,
@@ -259,5 +251,4 @@ def test_pose_freshest_wins_under_burst(stack, link, rx, synth_frame_bgr) -> Non
                   payload=jpeg, droppable=True)
     downs = rx.wait_for(lambda e: e.type == MsgType.POSE_KPTS_DOWN and e.ref >= 15, timeout=5)
     assert downs, "expected downlink for newest frames"
-    drops = sum(gw.dataplane.drops.values())
-    assert drops > 0 or len(downs) < 10  # 队列挤压确实发生（丢弃或未全数回）
+    assert len(downs) <= 2  # freshest-wins：10 帧突发只回最新（实测 1，容忍在途 2）

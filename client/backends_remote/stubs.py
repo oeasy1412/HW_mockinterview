@@ -1,15 +1,9 @@
-"""Remote*Backend —— 远端推理桩（与本地后端同签名，经 DataPlaneLink）。
-
-RemotePoseBackend: 0x10 上行 → future(0x12 ref==frame_seq)，150ms 超时 freshest-wins。
-RemoteASRBackend:  transcribe=发 0x20（编码在 link 层），返回 inbox 现存增量；
-                   open/close_sentence 映射句边界（0x21 EOS）。
-RemoteScoreBackend: 0x30 + future(0x31 ref==sentence_id, 3s) → ScoreTimeout。
-"""
+"""Remote*Backend —— 远端推理桩（与本地后端同签名，经 DataPlaneLink 策略缝 interchangeable）。
+Pose: 0x10→future(0x12 ref==frame_seq) 150ms freshest-wins；ASR: 0x20 + EOS 句边界；Score: 0x30→future(0x31 ref==sentence_id, 3s)→ScoreTimeout。"""
 
 from __future__ import annotations
 
 import threading
-import time as _time
 from collections import deque
 from concurrent.futures import Future
 from dataclasses import replace
@@ -135,10 +129,7 @@ class RemotePoseBackend:
 
 
 class RemoteASRBackend:
-    """transcribe 发 0x20（编码在 link 层）并返回 inbox 现存增量；句边界经 EOS。
-
-    sentence_id 由 client 统一分配（BranchRouter 注入 sid_provider；缺省实例内自增）。
-    """
+    """transcribe 发 0x20（编码在 link 层）返回 inbox 现存增量；sentence_id 由 BranchRouter 注入 sid_provider 统一分配。"""
 
     def __init__(self, tier: str, link: DataPlaneLink, *,
                  sid_provider: Callable[[], int] | None = None) -> None:
@@ -190,19 +181,8 @@ class RemoteASRBackend:
         sid = self._open_sid if self._open_sid is not None else self._next_sid()
         self._open_sid = None
         self.link.send_audio_up(sid, b"", vad="close", eos=True)
-        # final 由下行异步到达；同步等 ≤500ms 内的 final（<500ms 预算观测点）
-        deadline = _time.monotonic() + 0.5
-        while _time.monotonic() < deadline:
-            with self._lock:
-                for i, t in enumerate(self._inbox):
-                    if t.final and t.sentence_id == sid:
-                        del self._inbox[i]
-                        return t
-            _time.sleep(0.01)
-        with self._lock:
-            kept = [t for t in self._inbox if not (t.final and t.sentence_id == sid)]
-            self._inbox.clear()
-            self._inbox.extend(kept)
+        # EOS 发出即返回：同步自旋等 final 会在 router._lock 内卡双泵；final 由下行异步
+        # 到 _inbox，下一次 transcribe() 增量补上屏（不得在此丢弃 straggler）
         return Transcription(text="", final=True, sentence_id=sid, ts_ms=0.0)
 
     def reset(self) -> None:

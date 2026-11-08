@@ -1,4 +1,4 @@
-"""T2 验收：MonoClock 单调性/to_wall、ewma 边界。"""
+"""MonoClock 单调性/to_wall、ewma 边界。"""
 
 from __future__ import annotations
 

@@ -22,7 +22,7 @@ class Keypoints:
     ts_ms: float
     frame_seq: int
     pts: np.ndarray  # (33,4) float32：x,y,z,visibility；坐标 [0,1] 归一化（与分辨率解耦）
-    # 原始载荷 528B/帧 ≈0.127 Mbps@30fps（定稿锚点）
+    # 原始载荷 528B/帧 ≈0.127 Mbps@30fps（上行带宽表锚点）
 
 
 @dataclass(slots=True, frozen=True)
@@ -46,16 +46,17 @@ class Transcription:
 @dataclass(slots=True, frozen=True)
 class ScoreResult:
     sentence_id: int
-    choice: list[str]  # 采分点命中标签（laya 返回字符串标签，UI 直接消费；04 草稿的 list[int] 弃用）
-    score: dict[str, float]  # 维度分（laya score 题型期望分；1-5 制映射待 Part B 校准后固化）
-    off_topic: bool  # laya noul > 阈值
+    choice: list[str]  # 采分点命中标签（laya 返回字符串标签，UI 直接消费）
+    score: dict[str, float]  # 维度分（laya score 题型期望分；1-5 制映射待数值校准后固化）
+    off_topic: bool  # 回答错误判定：偏题或客观事实错误（概率 > 该题阈值）
     confidence: float  # [0,1]；低置信 → 上层触发复核
     engine: Literal["laya-322M", "rubric"]
+    wrong_prob: float = 0.0  # "回答错误"概率（偏题或事实错误），UI/日志展示用
+    rubric_id: str = ""  # 评分口径题（dispatcher 盖章）；换题竞态下据此归属到正确题目
 
 
 def validate_keypoints(pts: np.ndarray) -> None:
-    """shape==(33,4)、dtype==float32、x/y∈[0,1]、visibility∈[0,1]；违反 → ValueError。
-    契约测试与 pack 前共用。"""
+    """shape==(33,4)、float32、x/y/visibility∈[0,1]；违反 → ValueError。"""
     if pts.shape != (33, 4):
         raise ValueError(f"keypoints shape must be (33, 4), got {pts.shape}")
     if pts.dtype != np.float32:

@@ -1,14 +1,5 @@
-"""server 进程入口（数据面 + 控制面全装配）：python -m server --config configs/server.toml
-
-装配（impl-03 装配说明 server 侧清单）：
-- :9000 数据面 Gateway（EnginePools 预热 + DataplaneGateway；on_session_open 挂
-  BWProber 探测帧注册 + server 侧下行遥测 tap）；
-- :9300 ControlWS（client hello/命令中继/快照汇聚）+ :9301 telemetry_handler(hub)
-  （client 上报 + console 订阅扇出）；:8000 start_console_http（stdlib，唯一监听：
-  console 静态 + /api/snapshot + /healthz——B2-11 归一后 Gateway 无 HTTP 接缝）；
-- ctrl.attach_placement_sink → ServerApplier.apply（client placement 公告 → server
-  三支路换档）；ctrl.attach_sink_rotate → JsonlWriter.begin/end_run；
-  hub 订阅泵 → JsonlWriter.append + SummaryAggregator（30s summary.csv）。
+"""server 进程入口：python -m server --config configs/server.toml。
+组合根：:9000 Gateway + :9300 ControlWS + :9301 TelemetryHub + :8300 console_api 全装配。
 """
 
 from __future__ import annotations
@@ -22,7 +13,6 @@ import time
 from common.schema.messages import MsgType, unpack_envelope
 from common.schema.placement import PlacementConfig
 from common.telemetry import make_event
-from common.util.config import load_toml
 from common.util.logging import get_logger
 
 
@@ -42,21 +32,20 @@ async def _amain(config_path: str) -> None:
     from server.console_api import start_console_http, stop_console_http
     from server.controlplane import BWProber, ControlWS
     from server.gateway import Gateway, load_server_config
-    from server.telemetry_sink import JsonlWriter, SummaryAggregator, TelemetryHub, telemetry_handler
+    from server.telemetry_sink import (JsonlWriter, SummaryAggregator, TelemetryHub,
+                                       format_decision_snapshot, telemetry_handler)
 
     log = get_logger("server")
-    raw = load_toml(config_path)
     cfg = load_server_config(config_path)
 
     hub = TelemetryHub()
-    prober = BWProber(alpha=float(raw.get("probe", {}).get("alpha", 0.3)))
+    prober = BWProber(alpha=cfg.probe_alpha)
     ctrl = ControlWS()
     ctrl.attach_hub(hub)
     ctrl.attach_probe(prober)
 
-    results_dir = str(raw.get("sink", {}).get("results_dir", "experiments/results"))
-    writer = JsonlWriter(results_dir, env_run_id=os.environ.get("MOCKINTERV_RUN_ID"))
-    summary = SummaryAggregator(results_dir, dropped_provider=lambda: hub.dropped)
+    writer = JsonlWriter(cfg.sink_results_dir, env_run_id=os.environ.get("MOCKINTERV_RUN_ID"))
+    summary = SummaryAggregator(cfg.sink_results_dir, dropped_provider=lambda: hub.dropped)
 
     def sink_rotate(action: str, run_id: str, meta: dict | None) -> None:
         if action == "BEGIN_RUN":
@@ -71,12 +60,11 @@ async def _amain(config_path: str) -> None:
     # ---- 数据面会话装配：探测帧 + server 侧下行遥测 tap（R 侧信号经遥测面回灌）----
     def on_session_open(session) -> None:
         prober.register(session)
-        inner = session._send_fn
 
         def tap(mtype: int, buf: bytes) -> None:
             try:
-                if mtype == MsgType.PROBE_UP:
-                    pass  # 探测帧已由 BWProber handler 消费
+                if mtype in (MsgType.PROBE_UP, MsgType.PROBE_ECHO):
+                    pass  # 探测帧/回声帧已由 BWProber handler 消费，不计媒体字节
                 else:
                     prober.note_media_bytes(len(buf), time.monotonic() * 1000.0)
                     if mtype == MsgType.POSE_KPTS_DOWN:
@@ -102,19 +90,19 @@ async def _amain(config_path: str) -> None:
                             branch="score", clock=gw.dataplane.clock))
             except Exception:  # noqa: BLE001 - 观测面故障绝不阻塞数据面
                 pass
-            inner(mtype, buf)
 
-        session._send_fn = tap
+        session.set_downstream_tap(tap)
 
     gw.dataplane.on_session_open = on_session_open
 
     # ---- placement 公告 → server BranchRouter（ServerApplier）----
-    def on_placement(payload: dict) -> None:
+    async def on_placement(payload: dict) -> None:
         try:
             pcfg = PlacementConfig.model_validate(payload)
-            out = gw.applier.apply(pcfg)
+            # 冷建引擎可长达数秒（laya 约 9s），必须卸到线程，否则阻塞事件循环
+            out = await asyncio.to_thread(gw.applier.apply, pcfg)
             log.info("server applier epoch=%s -> %s", pcfg.epoch, out)
-        except Exception:  # noqa: BLE001 - B2-14②：换档失败必留痕，不再静默吞
+        except Exception:  # noqa: BLE001 - 换档失败必留痕，不再静默吞
             log.exception("server on_placement failed (epoch=%s)",
                           payload.get("epoch") if isinstance(payload, dict) else None)
 
@@ -124,7 +112,7 @@ async def _amain(config_path: str) -> None:
     gw.serve_control(ctrl.handler)
     gw.serve_telemetry(telemetry_handler(hub))
 
-    console_port = 8000  # :8000 唯一属主 = console_api（B2-11 归一，不再读配置）
+    console_port = 8300  # :8300 唯一属主 = console_api（不再读配置）；本机 Windows 保留段 7933-8032 含 :8000，控制台固定 :8300
 
     def healthz() -> dict:
         snap = ctrl.build_snapshot()
@@ -147,7 +135,9 @@ async def _amain(config_path: str) -> None:
             try:
                 writer.append(ev)
                 summary.on_event(ev)
-            except Exception:  # noqa: BLE001 - B3-03：append 抛错不再静默杀落盘泵
+                if ev.kind == "fault.decision_snapshot":  # 决策快照（5s 一条）：后台留痕
+                    log.info(format_decision_snapshot(ev.value))
+            except Exception:  # noqa: BLE001 - append 抛错不再静默杀落盘泵
                 log.exception("telemetry sink append failed")
 
     tasks = [asyncio.create_task(ctrl.ping_loop(), name="ctrl-ping"),

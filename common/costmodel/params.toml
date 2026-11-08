@@ -2,7 +2,7 @@
 
 [meta]
 schema_ver = 1
-source_run_id = "smoke-20261011-seed"      # experiments/index.csv 可追溯；占位值待 Part B profiling 回填
+source_run_id = "smoke-20261011-seed"      # experiments/index.csv 可追溯；占位值待 profiling 回填
 updated = "2026-10-11"
 notes = "种子参数：pose c1/laya/asr-rtf 为 8845HS 实测；强PC 侧与采集/编码耗时为占位，待 profiling"
 
@@ -30,8 +30,8 @@ unit = "audio_second"
 L_ms = 5.0                                 # 占位，待 profiling
 forced_local = true
 [asr.nodes.decode]
-L_ms = 40.0                                # zipformer RTF 0.040 实测（smoke/asr）——C1 耦合：client 档必为 zipformer
-R_ms = 50.0                                # paraformer 强PC RTF≈0.05 定稿锚点——server 档必为 paraformer
+L_ms = 40.0                                # L_ms 为 zipformer（client 主档之一）实测（smoke/asr，RTF 0.040）
+R_ms = 50.0                                # paraformer 强PC RTF≈0.05 实测（smoke/asr 口径）——server 档必为 paraformer
 movable = true
 [asr.nodes.caption]
 L_ms = 0.0
@@ -44,7 +44,7 @@ bytes = 500                                # partial 文本，估 2–8kbps，�
 [score]
 unit = "sentence"
 [score.nodes.forward]
-L_ms = 167.9                               # laya 单题 @8845HS CPU 实测（smoke/laya）
+L_ms = 385.0                                 # laya 单题本机实测（follow_up 联调；smoke 旧值 167.9 偏乐观）
 R_ms = 150.0                               # 同款强PC 占位，待 profiling（两端常驻，切换零加载）
 movable = true
 [score.nodes.panel]

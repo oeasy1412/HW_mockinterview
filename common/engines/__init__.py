@@ -1,4 +1,4 @@
-"""common.engines — pose/asr/score 模型引擎封装（OQ2 裁决：双端复用，client/server 不得相互 import）。"""
+"""common.engines — pose/asr/score 模型引擎封装（双端复用，client/server 不得相互 import）。"""
 
 from .pose_engine import PoseEngine
 from .asr_engine import AsrEngine, SherpaRecognizer

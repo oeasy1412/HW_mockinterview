@@ -1,19 +1,12 @@
 """:9300 命令表（console/实验 runner → server）。
-
-三类处置：
-- RELAY_CMDS（FORCE_TIER/SET_PLACEMENT/INJECT_WEAK_NET）→ 原样中继 client（D1：
-  决策器/执行器在 client），回 {"resp":"ok","req_id"} 表示已中继；
-- BEGIN_RUN/END_RUN → server 本地 sink 轮转（telemetry.jsonl 目录切分）；
-- 未知 → nack{err:"unknown_cmd"}。
-
-兼容两种线形：包络 {"cmd","req_id","payload":{...}} 与平铺 {"cmd","run_id","label"}。
+命令中继模式：RELAY_CMDS 原样中继 client（决策器/执行器在 client），BEGIN/END_RUN 本地 sink 轮转，未知 nack。
 """
 
 from __future__ import annotations
 
 from typing import Any
 
-RELAY_CMDS = frozenset({"FORCE_TIER", "SET_PLACEMENT", "INJECT_WEAK_NET"})
+RELAY_CMDS = frozenset({"FORCE_TIER", "SET_PLACEMENT", "INJECT_WEAK_NET", "NEXT_QUESTION"})
 RUN_CMDS = frozenset({"BEGIN_RUN", "END_RUN"})
 
 
@@ -40,7 +33,6 @@ def _nack(req_id: str | None, err: str, **extra: Any) -> dict:
 
 
 async def console_command(msg: dict, ctrl) -> dict:
-    """ControlWS.console_command 实现（ctrl = ControlWS）。"""
     cmd = msg.get("cmd")
     rid = _req_id(msg)
     if cmd in RELAY_CMDS:

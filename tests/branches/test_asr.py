@@ -98,10 +98,11 @@ def test_double_close_idempotent(paraformer_rec: SherpaRecognizer) -> None:
     first = engine.close_sentence()
     assert first.final and first.text
 
-    second = engine.close_sentence()  # 幂等空 final：text=""，同当前 sid，不再推进
+    second = engine.close_sentence()
+    # 幂等结论：重复 close 得空 final 且 sid 恰 +1，不再重复推进
     assert second.final and second.text == ""
     assert second.sentence_id == first.sentence_id + 1
-    assert engine.open_sentence() == second.sentence_id  # 未再次推进
+    assert engine.open_sentence() == second.sentence_id
 
     opened = engine.open_sentence()  # 开句但零音频 → close 走冲刷，得空 final
     empty_run = engine.close_sentence()
@@ -131,7 +132,7 @@ def test_opus_decode_path(paraformer_rec: SherpaRecognizer) -> None:
     """opus 链路：wav 3s → OpusEncoder → 100ms 组包（5×20ms）→ codec="opus" → 有效文本。
 
     3s 而非 2s：0.wav 前 2s 纯 pcm 直喂也只出"昨天是"（首 partial 时延），3s 起
-    pcm="昨天是 monday"、opus="昨天是 mon"（OQ5 压缩代价），均过 len>4 门槛。
+    pcm="昨天是 monday"、opus="昨天是 mon"（opus 压缩代价），均过 len>4 门槛。
     """
     sr, pcm = read_wav_s16(WAV_PATH)
     encoder = OpusEncoder()
@@ -171,7 +172,7 @@ def test_zipformer_nonempty_partial(zipformer_rec: SherpaRecognizer) -> None:
 
 
 # ===========================================================================
-# AsrHost 队列路径（B2-09）：worker + 无界无损队列；假引擎保证确定性（不加载真实模型）
+# AsrHost 队列路径：worker + 无界无损队列；假引擎保证确定性（不加载真实模型）
 # ===========================================================================
 
 import time as _time
@@ -244,7 +245,7 @@ def _eos_env(ref: int, seq: int) -> Any:
 
 
 def drain_until_idle(host: AsrHost, timeout: float = 5.0) -> None:
-    """排空辅助（B2-09 验收）：阻塞至 worker 清空入队项并完成在途推理。"""
+    """排空辅助：阻塞至 worker 清空入队项并完成在途推理。"""
     deadline = _time.monotonic() + timeout
     while _time.monotonic() < deadline:
         if host._q.unfinished_tasks == 0:
@@ -282,7 +283,7 @@ def test_host_queue_delivers_sentence_end_to_end() -> None:
 
 
 def test_handle_audio_returns_immediately_during_decode() -> None:
-    """B2-09 时延断言：解码在途时 handle_audio 立即返回——事件循环（探测 burst/
+    """时延断言：解码在途时 handle_audio 立即返回——事件循环（探测 burst/
     心跳同线程）不再被 ASR 解码拉长。"""
     engine = _FakeASREngine(delay_s=0.30)  # 每块解码 300ms（模拟真实模型量级）
     host, box = _make_host(engine)
@@ -297,12 +298,10 @@ def test_handle_audio_returns_immediately_during_decode() -> None:
             assert _time.monotonic() < deadline, "worker never started decoding"
             _time.sleep(0.005)
 
-        # 解码在途：再投 9 块 + 10 次探测帧级轻量调度，全部即时完成
+        # 解码在途：再投 9 块，全部即时完成（事件循环线程未被解码占用）
         t1 = _time.perf_counter()
         for i in range(1, 10):
             host.handle_audio(_audio_env(ref=1, seq=i), rx_mono_ms=i * 100.0)
-        for _ in range(10):
-            pass  # 探测帧在循环线程的处理 ≈ 纳秒级；此行断言线程未被解码占用
         elapsed = _time.perf_counter() - t1
         assert elapsed < 0.05, \
             f"event-loop thread stalled {elapsed * 1000:.0f}ms during ASR decode"

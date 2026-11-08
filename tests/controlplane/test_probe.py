@@ -1,4 +1,4 @@
-"""T5 单测：BWProber burst 速率/EWMA/新鲜度、ProbeSender 自适应帧数与回声 RTT。"""
+"""探测单测：BWProber burst 速率/EWMA/新鲜度、ProbeSender 自适应帧数与回声 RTT。"""
 
 from __future__ import annotations
 
@@ -147,7 +147,7 @@ def test_probe_sender_run_loop_sends() -> None:
 
 
 def test_registered_prober_echoes_frame() -> None:
-    """P0-C (i)：register 后 _on_frame 触发 session.send(PROBE_ECHO)，meta/payload 透传。"""
+    """register 后 _on_frame 触发 session.send(PROBE_ECHO)，meta/payload 透传。"""
     p = BWProber()
     s = _FakeSession()
     p.register(s)
@@ -170,7 +170,7 @@ def test_unregister_detaches_session() -> None:
 
 
 def test_echo_does_not_distort_burst_stats() -> None:
-    """P0-C (ii)：回声不破坏 burst 统计（与无回声基线逐值一致）。"""
+    """回声不破坏 burst 统计（与无回声基线逐值一致）。"""
     bare = BWProber()
     _feed_burst(bare, 3, 8, 16384, 0.0, 2.0)
     p = BWProber()
@@ -184,7 +184,7 @@ def test_echo_does_not_distort_burst_stats() -> None:
 
 
 def test_session_builtin_echo_fallback_without_prober() -> None:
-    """P0-C 回归钉：无 prober 注册时 DataSession 内置回声兜底（防"双回声"回退——
+    """回归钉：无 prober 注册时 DataSession 内置回声兜底（防"双回声"回退——
     session 注册让位语义的唯一守卫）。"""
     from server.remote_host.session import DataSession
 

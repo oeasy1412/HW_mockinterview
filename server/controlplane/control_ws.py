@@ -1,14 +1,5 @@
-""":9300 控制面 server 半部（D1 裁决：server=中继与汇聚，不再驻决策器）。
-
-职责：
-- client 连接管理：hello 握手（merge_epoch 采纳）、ping/pong 心跳与 RTT 测量、
-  client 状态推送接收（快照素材）；
-- console 连接管理：role 握手、命令中继（FORCE_TIER/SET_PLACEMENT/INJECT_WEAK_NET →
-  client）、BEGIN_RUN/END_RUN → sink 轮转、snapshot 1s/变更即推；
-- ACK/placement 公告回灌 console + hub（fault.exec_ack 审计）。
-
-心跳方向（D1 对调）：server 与 client 各自 1s ping 对端、对端回显。server 侧
-HeartbeatTracker 驱动快照 client_connected 健康；client 侧同名组件喂 SafetyValve。
+""":9300 控制面 server 半部：server=中继与汇聚，决策器驻 client 进程。
+职责：client/console 连接管理、命令中继、BEGIN/END_RUN sink 轮转、快照 1s/变更即推；心跳对调设计（双向 1s ping）。
 """
 
 from __future__ import annotations
@@ -29,7 +20,7 @@ log = get_logger("controlplane.control_ws")
 
 
 class HeartbeatTracker:
-    """ping/pong 配对与 miss 连击（§3 信号1 控制面源；>1s 记 miss 不入 EWMA）。"""
+    """ping/pong 配对与 miss 连击（控制面活性信号源；>1s 记 miss 不入 EWMA）。"""
 
     def __init__(self, *, rtt_miss_ms: float = 1000.0) -> None:
         self._pending: dict[int, float] = {}
@@ -58,8 +49,7 @@ class HeartbeatTracker:
         self._miss += 1
 
     def reap_expired(self, now_ms: float, max_age_ms: float) -> int:
-        """半开连接检测（B2-10）：清 _pending 中超龄 seq——每超龄拍记一次 miss 并
-        移除过期项（顺治 _pending 无界增长）。返回清理条数（0=对端活着或无在途 ping）。"""
+        """半开连接检测：清超龄 _pending 序号；有过期项即 miss+1，返回清理条数。"""
         expired = [seq for seq, ts in self._pending.items() if now_ms - ts > max_age_ms]
         for seq in expired:
             del self._pending[seq]
@@ -99,13 +89,12 @@ class WsConn:
     async def _guarded_send(self, obj: dict) -> None:
         try:
             await self.send(obj)
-        except Exception:  # noqa: BLE001 - 连接已死静默丢，但留最低限度痕迹（B2-14③）
+        except Exception:  # noqa: BLE001 - 连接已死静默丢，但留最低限度痕迹
             log.debug("ws send dropped (dead conn)", exc_info=True)
 
 
 class ControlWS:
-    """挂载：Gateway.serve_control(control_ws.handler)。fsm 不存在（D1）——
-    决策器在 client；本类只中继与汇聚。"""
+    """控制面状态机：只中继与汇聚，不驻 fsm（决策器在 client）。"""
 
     def __init__(self, *, clock: MonoClock | None = None) -> None:
         self._clock = clock or MonoClock()
@@ -121,7 +110,6 @@ class ControlWS:
         self._probe = None
         self._sink_rotate: Callable[[str, str, dict | None], Any] | None = None
         self._on_placement: Callable[[dict], Any] | None = None
-        self._state_dirty = True
 
     # ---- 装配缝（联调阶段注入） ----
 
@@ -175,12 +163,11 @@ class ControlWS:
                     continue
                 self._tracker.on_any_rx(self._clock.now_ms())
                 await self._on_client_msg(conn, msg)
-        except Exception:  # noqa: BLE001 - 断开属正常路径，debug 留痕（B2-14③）
+        except Exception:  # noqa: BLE001 - 断开属正常路径，debug 留痕
             log.debug("client loop ended", exc_info=True)
         finally:
             if self._client is conn:
                 self._client = None
-                self._state_dirty = True
 
     async def _on_client_msg(self, conn: WsConn, msg: dict) -> None:
         t = msg.get("t")
@@ -192,18 +179,16 @@ class ControlWS:
                                             {"rtt_ctrl_ms": round(rtt, 3), "rtt_data_ms": None},
                                             clock=self._clock))
         elif t == "ping":  # client 发起的对 server 活性探测 → pong 携 server 单调钟
-            # （F1/P0-B：client 以 server_ts − client_send_ts 采钟差；回显 client ts 已废）
+            # （client 以 server_ts − client_send_ts 采钟差；回显 client ts 已废）
             await conn.send({"t": "pong", "seq": msg.get("seq"), "ts": self._clock.now_ms()})
         elif t == "state":
             self._latest_state = msg.get("payload") or {}
             self._known_epoch = max(self._known_epoch, int(self._latest_state.get("epoch", 0)))
-            self._state_dirty = True
         elif t == "placement":
             payload = msg.get("payload") or {}
             self._latest_state = {**self._latest_state, **{
                 k: payload[k] for k in ("epoch", "tier", "assignments") if k in payload}}
             self._known_epoch = max(self._known_epoch, int(payload.get("epoch", 0)))
-            self._state_dirty = True
             if self._on_placement is not None:
                 asyncio.get_running_loop().create_task(_maybe_await(
                     self._on_placement, payload,
@@ -221,10 +206,7 @@ class ControlWS:
             pass
 
     def _placement_failed(self, payload: dict, exc: Exception) -> None:
-        """B2-14：换档失败可观测——坏 placement/apply 异常此前被 _maybe_await
-        整体吞掉（静默无操作、console 误以为已执行）。现 log.exception +
-        hub.exec.fail（带异常摘要）。注意：本回调在 _maybe_await 的 except 内
-        执行，log.exception 能取到原始 traceback。"""
+        """踩坑：apply 异常曾在此被静默吞掉；现必须留痕 + hub.exec.fail（回调在 except 内，traceback 可取）。"""
         log.exception("placement apply failed (epoch=%s)", payload.get("epoch"))
         if self._hub is not None:
             self._hub.inject(make_event(
@@ -255,7 +237,7 @@ class ControlWS:
         except Exception:  # noqa: BLE001 - 同上
             log.debug("console loop ended", exc_info=True)
         finally:
-            self._state_dirty = True
+            self._consoles.discard(conn)
 
     async def _fanout_consoles(self, msg: dict) -> None:
         for c in list(self._consoles):
@@ -272,12 +254,10 @@ class ControlWS:
 
     # ---- 心跳与快照循环 ----
 
-    _PONG_MISS_MAX_AGE_MS = 3000.0  # ping 无 pong 超龄阈值（B2-10 常量；3 拍容忍瞬时抖动）
+    _PONG_MISS_MAX_AGE_MS = 3000.0  # ping 无 pong 超龄阈值；3 拍容忍瞬时抖动
 
     async def ping_loop(self) -> None:
-        """1s 周期 ping client；>3s 无 pong → miss++（B2-10 接线：此前 on_pong_miss
-        只有测试直调，半开连接下快照健康位说谎）。miss 素材供 §4.1 EV_SVR_DEAD，
-        D1 下仅驱动快照健康位；安全阀判定在 client。"""
+        """1s ping client；>3s 无 pong 记 miss（只驱动快照健康位；安全阀判定在 client）。"""
         while True:
             await asyncio.sleep(1.0)
             # 先清超龄 pending（client 掉线后也清理——防 dict 无界增长）
@@ -290,10 +270,14 @@ class ControlWS:
             self._client.try_send({"t": "ping", "seq": self._ping_seq, "ts": ts})
             if self._probe is not None:
                 # net.bw_probe 经 :9300 回灌 client（装配说明：SignalHub.on_probe 数据源）
-                self._client.try_send({"t": "bw_probe", "payload": self._probe.snapshot()})
+                snap = self._probe.snapshot()
+                self._client.try_send({"t": "bw_probe", "payload": snap})
+                if self._hub is not None:  # server 侧同步采一份，summary/calibrate_net 才有样本
+                    self._hub.inject(make_event("server", "net.bw_probe", snap,
+                                                clock=self._clock))
 
     async def snapshot_loop(self) -> None:
-        """1s 或变更即推（§2.1）。"""
+        """1s 或有变更即推快照。"""
         last: str | None = None
         while True:
             await asyncio.sleep(0.25)
@@ -311,15 +295,10 @@ class ControlWS:
         self._client.try_send(msg)
         return True
 
-    def send_placement(self, patch_msg: dict) -> bool:
-        """兼容缝：向 client 转发一条 placement 命令（D1 下仅 demo/管理用）。"""
-        return self.relay_to_client(patch_msg)
-
     def note_client_state(self, payload: dict) -> None:
         """demo/测试直注 client 状态（同 "state" 推送语义）。"""
         self._latest_state = payload
         self._known_epoch = max(self._known_epoch, int(payload.get("epoch", 0)))
-        self._state_dirty = True
 
     def build_snapshot(self) -> dict:
         st = self._latest_state
@@ -357,8 +336,7 @@ class ControlWS:
 
 async def _maybe_await(fn: Callable, *args,
                        on_error: Callable[[Exception], None] | None = None) -> None:
-    """调用可能为协程的 fn。B2-14：异常不再静默——默认 log.exception；
-    调用方可注入 on_error（如 placement 路径的 hub.exec.fail 上报）。"""
+    """调用可能为协程的 fn；异常 log.exception，调用方可注入 on_error 上报。"""
     try:
         r = fn(*args)
         if asyncio.iscoroutine(r):

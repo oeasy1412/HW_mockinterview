@@ -1,11 +1,5 @@
-"""rule_shell — 规则外壳（T9，定稿 ADR-C5：外壳不算图、内核不写规则）。
-
-C1-C6 复断言 + 上行预算 + 仲裁；入参 cand 来自 _materialize（min-cut 解的物化）。
-asr 质量覆盖（定稿）：asr.side=client 仅当 asr 过载限制位置位、或标称档 L3/failback
-——其余场景一律回 server（zipformer L≈40ms < paraformer R≈50ms+C，内核恒判 client，
-本壳覆盖之）。预算降阶序 = 视频→评分→语音（pose: c2→c1→本地c1→本地c0；
-asr: paraformer→zipformer(本地)；score: laya→rubric(本地)）。
-"""
+"""rule_shell — 规则外壳（外壳不算图、内核不写规则）。
+C1-C6 复断言 + 上行预算 + 仲裁；asr 质量覆盖：仅 asr 限制位置位或 L3/failback 才判 client，其余一律回 server（内核因 zipformer 延迟恒判 client，本壳覆盖之）；预算降阶序 = 视频→评分→语音。"""
 
 from __future__ import annotations
 
@@ -14,22 +8,22 @@ from typing import Any
 from common.costmodel.params import asr_r_mbps, pose_r_mbps
 from common.costmodel.solver import MonitorSnapshot
 from common.schema.placement import (
-    ASR_CLIENT_TIER, ASR_SERVER_TIER, Assignment, PlacementConfig,
+    ASR_CLIENT_TIERS, ASR_CLIENT_TIER, ASR_SERVER_TIER, Assignment, PlacementConfig,
     SCORE_CLIENT_TIER, SCORE_SERVER_TIER,
 )
 from .events import Thresholds
 
 # side→tier 档位目录单点 = common.schema.placement（锁定元组派生，上方 import 转出口）；
 # 防漂移守卫见 tests/common/test_tier_catalog.py。
-C4_BW_CEILING_MBPS = 12.0   # §4.4 C4：server pose 30fps 仅在 BW>12 时保留
+C4_BW_CEILING_MBPS = 12.0   # C4 约束：server pose 30fps 仅在 BW>12 时保留
 BUDGET_SHARE = 0.8          # Σ R_bps(remote) ≤ bw×0.8
 
-# pose 降阶序列（R_bps Mbps）：c2@server 5.5 → c1@server 2.1 → c1@client 0.127 → c0@client 0
+# pose 降阶序列（R_bps 数值单点 = common/costmodel/params.py，勿在此复述）
 
 
 def tier_by_band(bw_mbps: float, th: Thresholds) -> str:
-    """>bw_l0_up→L0；>bw_l1_up→L1；>bw_l2_up→L2；否则 L3（D4 定案边界；
-    迟滞界唯一来源 = Thresholds，B2-04 删默认参数第三份硬编码）。"""
+    """>bw_l0_up→L0；>bw_l1_up→L1；>bw_l2_up→L2；否则 L3（定稿边界；
+    迟滞界唯一来源 = Thresholds，勿在此再放默认值）。"""
     if bw_mbps > th.bw_l0_up:
         return "L0"
     if bw_mbps > th.bw_l1_up:
@@ -40,7 +34,7 @@ def tier_by_band(bw_mbps: float, th: Thresholds) -> str:
 
 
 def _pose_assignment(tier_key: str) -> Assignment:
-    """tier_key ∈ {L0,L1,L2,L3} → §2.3 档位映射（preset 与 schema C3 对齐：15fps⟹320）。"""
+    """tier_key ∈ {L0,L1,L2,L3} → 全局档位映射（preset 与 schema 约束C3 对齐：15fps⟹320）。"""
     if tier_key == "L0":
         return Assignment(side="server", tier="c2",
                           params={"fps": 15, "preset": "320x240"})
@@ -58,13 +52,15 @@ def tier_assignments(tier_key: str) -> dict[str, Assignment]:
         "pose": _pose_assignment(tier_key),
         "asr": Assignment(side="client" if tier_key == "L3" else "server",
                           tier=ASR_CLIENT_TIER if tier_key == "L3" else ASR_SERVER_TIER),
+        # L3 评分也用 laya（client 本机推理）：规则关键词对口语 ASR 文本基本零命中，
+        # 兜底档评分形同虚设；385ms/句发生在句间，不碰实时预算。四档唯一区别 = 执行位置
         "score": Assignment(side="client" if tier_key == "L3" else "server",
-                            tier=SCORE_CLIENT_TIER if tier_key == "L3" else SCORE_SERVER_TIER),
+                            tier=SCORE_SERVER_TIER),
     }
 
 
 def _branch_r(a: Assignment, branch: str) -> float:
-    """单支路上行速率（Mbps）——R_bps 表单点 = common.costmodel.params（B2-04）。"""
+    """单支路上行速率（Mbps）——R_bps 数值单点 = common.costmodel.params。"""
     if branch == "pose":
         return pose_r_mbps(a.side, a.tier)
     if branch == "asr":
@@ -89,8 +85,7 @@ def _demote_asr(a: Assignment) -> Assignment | None:
 
 
 def _demote_score(a: Assignment) -> Assignment | None:
-    if a.side == "server":
-        return Assignment(side="client", tier=SCORE_CLIENT_TIER)
+    # 评分退出预算降阶：R_bps=0 对带宽无贡献；降到本机反而把 385ms 推理压给弱 PC
     return None
 _DEMOTE = {"pose": _demote_pose, "asr": _demote_asr, "score": _demote_score}
 
@@ -100,7 +95,7 @@ def _enforce_c_rules(asg: dict[str, Assignment], snap: MonitorSnapshot,
     """C1-C6 原位修正；返回修正过的规则名列表。"""
     fixed: list[str] = []
     asr = asg["asr"]
-    if asr.side == "client" and asr.tier != ASR_CLIENT_TIER:  # C1
+    if asr.side == "client" and asr.tier not in ASR_CLIENT_TIERS:  # C1
         asg["asr"] = asr.model_copy(update={"tier": ASR_CLIENT_TIER})
         fixed.append("C1")
     if asr.side == "server" and asr.tier != ASR_SERVER_TIER:  # C2
@@ -123,7 +118,7 @@ def _enforce_c_rules(asg: dict[str, Assignment], snap: MonitorSnapshot,
     if score.tier == SCORE_CLIENT_TIER and score.side != "client":  # C5
         asg["score"] = score.model_copy(update={"side": "client"})
         fixed.append("C5")
-    # C6：配置不得触碰 9300/9301/8000（schema 无端口字段，恒过；保留断言位防 schema 演进）
+    # C6：配置不得触碰 9300/9301/8300（schema 无端口字段，恒过；保留断言位防 schema 演进）
     for b, a in asg.items():
         for k in a.params:
             if "port" in k.lower():
@@ -181,7 +176,7 @@ def validate_only(cfg: PlacementConfig, snap: MonitorSnapshot,
     """违反返回 "C1".."C6"/"BUDGET"/"ARBIT"，否则 None（executor 复检入口）。"""
     asg = {b: a.model_copy() for b, a in cfg.assignments.items()}
     asr = asg["asr"]
-    if asr.side == "client" and asr.tier != ASR_CLIENT_TIER:
+    if asr.side == "client" and asr.tier not in ASR_CLIENT_TIERS:
         return "C1"
     if asr.side == "server" and asr.tier != ASR_SERVER_TIER:
         return "C2"

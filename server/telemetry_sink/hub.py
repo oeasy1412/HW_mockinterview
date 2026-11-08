@@ -1,7 +1,5 @@
-"""TelemetryHub — :9301 网络入口 + server 本地 inject，扇出到订阅者。
-
-订阅者队列 >4096 视为慢消费者：丢最老 + dropped 计数（§7.2）。publish/inject 同一
-分发路径；console/sink/SignalHub(远端信号回灌) 均以 subscribe(kinds) 消费。
+"""TelemetryHub — :9301 网络入口 + server 本地 inject，扇出到订阅者（发布订阅模式）。
+订阅者队列 >4096 视为慢消费者：丢最老 + dropped 计数。
 """
 
 from __future__ import annotations
@@ -18,7 +16,6 @@ MAX_QUEUE = 4096
 class TelemetryHub:
     def __init__(self, max_queue: int = MAX_QUEUE, *,
                  loop: asyncio.AbstractEventLoop | None = None) -> None:
-        # P0-D：构造均在 async 上下文（__main__/_amain、console demo、测试）；hub 所属
         # loop 与线程号在构造期钉死，inject 据此判跨线程
         self._loop = loop or asyncio.get_running_loop()
         self._loop_thread = threading.get_ident()
@@ -28,9 +25,7 @@ class TelemetryHub:
         self.latest: dict[str, dict] = {}  # kind → 最新 value（console 快照 bootstrap 用）
 
     def inject(self, ev: TelemetryEvent) -> None:
-        """server 本地入口（不过网）。非 loop 线程调用（host worker/下行 tap）时经
-        call_soon_threadsafe 投递 —— _distribute 恒在 loop 线程跑，消除 latest/_subs
-        跨线程写竞态；调用方零改动。"""
+        """server 本地入口（不过网）；非 loop 线程经 call_soon_threadsafe 投递，消除跨线程写竞态。"""
         if threading.get_ident() != self._loop_thread:
             self._loop.call_soon_threadsafe(self._distribute, ev)
             return
@@ -80,25 +75,6 @@ class TelemetryHub:
     @property
     def subscriber_count(self) -> int:
         return len(self._subs)
-
-
-async def test_inject_from_worker_thread_delivers_via_loop() -> None:
-    """P0-D 回归：worker 线程 inject → call_soon_threadsafe → 订阅队列限时送达
-    （修复前：跨线程直操作 asyncio.Queue/latest，事件滞留或竞态丢失）。"""
-    import threading
-    import time as _time
-
-    hub = TelemetryHub()
-    q = hub.subscribe({"pose.infer_ms"})
-    th = threading.Thread(
-        target=lambda: hub.inject(_ev("pose.infer_ms", {"infer_ms": 12.0}, seq=1)))
-    t0 = _time.monotonic()
-    th.start()
-    th.join()
-    ev = await asyncio.wait_for(q.get(), timeout=2.0)
-    assert _time.monotonic() - t0 < 2.0
-    assert ev.value == {"infer_ms": 12.0}
-    assert hub.latest["pose.infer_ms"] == {"infer_ms": 12.0}
 
 
 def hub_event_basics(ev: TelemetryEvent) -> dict:

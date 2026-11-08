@@ -1,15 +1,5 @@
-"""控制通道客户端助手（EXT-4：一切命令统一经 server:9300，server 按 target 路由）。
-
-线形状（与 03 控制面执行器约定，2026-10-12 口径）：
-  {"cmd": "...", "req_id": "...", "payload": {...}}    # payload 字段 = schema 规范字段
-响应：{"resp": "ok"|"err", "req_id": ..., "payload": {...}}；ACK 里 applied_ms 记录切分时延。
-
-INJECT_WEAK_NET 语义（执行器适配层）：rate_mbps<=0 → shaper.clear()（0=显式清除，
-全执行体归一口径，B2-01③）；
-ttl_s>0 = 到期自动清除定时器；ttl_s<=0 且 rate>0 = 保持到下一条命令。
-注意 net_lag200 纯延迟档：schema/执行器把 rate 0 视作清除 → 用 1000Mbps 中性桶
-（45KB 帧在 1Gbps 下等待 ≈0.36ms，物理等价不限速）+ latency 表达。
-"""
+"""控制通道客户端助手：一切命令统一经 server:9300，server 按 target 路由（命令中继外观）。
+线形状 {"cmd","req_id","payload"} → {"resp","req_id","payload"}；rate_mbps<=0 = 显式清除，ttl_s>0 = 到期自动清除。"""
 
 from __future__ import annotations
 
@@ -36,8 +26,7 @@ def load_net_profile(name: str, bw_dir: str | Path = DEFAULT_BW_DIR) -> dict[str
 
 
 def weaknet_payload(profile: dict[str, Any], ttl_s: float) -> dict[str, Any]:
-    """预设 → INJECT_WEAK_NET payload。rate 0 且有延迟/丢包 → 1000Mbps 中性桶
-    （执行器把 rate<=0 解释为整体清除，无法表达纯延迟档）；rate 0 且无其他项 → 清除载荷。"""
+    """预设 → INJECT_WEAK_NET payload；纯延迟档用 1000Mbps 中性桶过 rate>0 门槛（物理等价不限速）。"""
     rate = float(profile.get("rate_mbps", 0) or 0)
     latency = float(profile.get("latency_ms", 0) or 0)
     jitter = float(profile.get("jitter_ms", 0) or 0)
@@ -55,13 +44,7 @@ def clear_payload() -> dict[str, Any]:
 
 
 class ControlSession:
-    """server:9300 控制通道会话（asyncio websockets）。
-
-    用法：
-        async with ControlSession(uri) as cs:
-            await cs.send("FORCE_TIER", {"tier": "L3", "ttl_s": 210})
-    每条命令记录 (t, cmd, payload, resp) 供 runner 落 notes；ACK 的 applied_ms 单独收集。
-    """
+    """server:9300 控制通道会话；记录每条命令 (t, cmd, payload, resp) 供 runner 落 notes。"""
 
     def __init__(self, uri: str, recv_timeout: float = 5.0) -> None:
         self.uri = uri
@@ -122,7 +105,7 @@ class ControlSession:
         return resp
 
     async def begin_run(self, run_id: str, label: str) -> None:
-        """落盘轮转标记（EXT-4）；server 不支持时 WARN 降级——cells_index.csv 兜底 join。"""
+        """落盘轮转标记；server 不支持时 WARN 降级——cells_index.csv 兜底 join。"""
         try:
             resp = await self.send("BEGIN_RUN", {"run_id": run_id, "label": label},
                                    wait_resp=False)

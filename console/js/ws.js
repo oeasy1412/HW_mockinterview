@@ -38,12 +38,19 @@ export function connectControl(url, onMsg, onState) {
   function request(cmd, payload, timeoutMs = 5000) {
     const req_id = "c" + (++seq);
     return new Promise((resolve) => {
-      const timer = setTimeout(() => { pending.delete(req_id); resolve({ resp: "timeout", req_id }); }, timeoutMs);
+      const timer = setTimeout(() => {
+        pending.delete(req_id);
+        resolve({ resp: "timeout", req_id });
+        import("./components.js").then((m) => m.toast(`${cmd} 超时（${timeoutMs}ms 无响应）`, "err"));
+      }, timeoutMs);
       pending.set(req_id, { resolve, timer });
       send({ cmd, req_id, payload });
     });
   }
   open();
-  setInterval(() => send({ t: "ping", seq: 0, ts: Date.now() }), 10000);
-  return { send, request, close() { closed = true; ws && ws.close(); } };
+  const pingTimer = setInterval(() => send({ t: "ping", seq: 0, ts: Date.now() }), 10000);
+  return {
+    send, request,
+    close() { closed = true; clearInterval(pingTimer); ws && ws.close(); },
+  };
 }

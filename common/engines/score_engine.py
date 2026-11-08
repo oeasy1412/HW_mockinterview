@@ -1,13 +1,4 @@
-"""评分引擎（DP-W3）：RubricStore + LayaScorer（laya-322M 本地推理）+ RuleBackend 关键词兜底。
-
-- RubricStore：configs/rubrics/*.json 的加载/schema 校验/查表（miss → "default" 条目）。
-- LayaScorer：laya Router 单前向三题（choice/score/noul），冷加载 ~9s 进程启动期一次付清；
-  Router(models={"multilingual": <ASCII 路径>}) 显式重定向防英文 checkpoint 421M 懒加载——
-  英文路由报错（离线硬化）→ RuleBackend 同款关键词兜底并计 english_fallback。
-- RuleBackend：子串关键词命中，确定性 <1ms，单句独立评分（不累积句缓冲，见类 docstring）。
-
-输出统一 common.backends.types.ScoreResult；sentence_id 恒 0，由 SentenceDispatcher 盖章。
-"""
+"""评分引擎：RubricStore 查表 + LayaScorer（laya-322M 本地推理）+ RuleBackend 关键词兜底（离线硬化，绝不联网）。"""
 
 from __future__ import annotations
 
@@ -35,20 +26,15 @@ RUBRIC_REQUIRED_KEYS: tuple[str, ...] = (
 
 # RuleBackend 默认关键词组（rubric_id → 采分关键词，子串匹配）
 DEFAULT_RULE_GROUPS: dict[str, tuple[str, ...]] = {
-    "q-self-intro": ("自我介绍", "项目", "团队"),
-    "q-hard-problem": ("难点", "方案", "结果"),
-    "civil-v1-community": ("党建引领", "群众自治", "社区", "居民", "治理"),
+    "interview-v1-strengths-weaknesses": ("优点", "缺点", "改进"),
+    "teaching-v1-photosynthesis": ("光合", "原料", "产物", "能量", "氧气", "二氧化碳"),
+    "service-v1-complaint-handling": ("共情", "道歉", "询问", "方案", "跟进", "换货", "退款"),
+    "sales-v1-product-pitch": ("降噪", "音质", "续航", "舒适", "场景"),
 }
 
 
 class RubricStore:
-    """rubric JSON 加载与查表。
-
-    path_or_dir 为目录时合并其中全部 ``*.json``（文件名序，后者覆盖同 id）；
-    schema 键齐备性校验，缺键/形状不符抛 ConfigError。
-    get(rubric_id)：miss → "default" 条目；仍无 default → KeyError。
-    返回的条目为内部 dict，调用方只读。
-    """
+    """rubric JSON 加载与查表；目录模式按文件名序合并（后者覆盖同 id），返回条目调用方只读。"""
 
     def __init__(self, path_or_dir: str | Path) -> None:
         p = Path(path_or_dir)
@@ -58,8 +44,14 @@ class RubricStore:
                 raise ConfigError(f"no rubric *.json under {p.as_posix()}")
         else:
             files = [p]
+        self._files = files
+        self._dir = p if p.is_dir() else None
+        self._load()
+
+    def _load(self) -> None:
+        """读取全部 rubric 文件并重建查表与 default 兜底；记录 mtime 供热重载比对。"""
         self._rubrics: dict[str, dict[str, Any]] = {}
-        for f in files:
+        for f in self._files:
             try:
                 data = json.loads(f.read_text(encoding="utf-8"))
             except FileNotFoundError as e:
@@ -71,6 +63,26 @@ class RubricStore:
         self._default: dict[str, Any] | None = next(
             (r for r in self._rubrics.values() if r["default"]), None
         )
+        self._mtimes = {f: f.stat().st_mtime for f in self._files}
+
+    def _reload_if_changed(self) -> None:
+        """任一 rubric 文件 mtime 变化或目录新增/删除文件即整表重载；损坏文件则保留旧表不炸引擎。"""
+        try:
+            if self._dir is not None:
+                files = sorted(self._dir.glob("*.json"))
+                if files == self._files and all(
+                    f.stat().st_mtime == m for f, m in self._mtimes.items()
+                ):
+                    return
+                self._files = files  # 新增/删除文件也纳入热重载
+            elif all(f.stat().st_mtime == m for f, m in self._mtimes.items()):
+                return
+        except OSError:
+            return
+        try:
+            self._load()
+        except (ConfigError, OSError):
+            pass  # 新文件不可用：沿用上次加载的完整表，下次 mtime 再变时重试
 
     def _add(self, entry: Any, src: Path) -> None:
         where = src.as_posix()
@@ -97,10 +109,13 @@ class RubricStore:
         self._rubrics[entry["rubric_id"]] = entry
 
     def get(self, rubric_id: str) -> dict[str, Any]:
-        """按 id 取 rubric；miss 落 "default" 条目；仍无 → KeyError。"""
+        """按 id 取 rubric；miss 落 "default" 条目；无 default 落第一题（热重载题库可能没写兜底条目）。"""
+        self._reload_if_changed()
         rubric = self._rubrics.get(rubric_id)
         if rubric is None:
             rubric = self._default
+        if rubric is None and self._rubrics:
+            rubric = next(iter(self._rubrics.values()))
         if rubric is None:
             raise KeyError(rubric_id)
         return rubric
@@ -119,18 +134,14 @@ def _rule_result(answer: str, keywords: Sequence[str]) -> ScoreResult:
         choice=choice,
         score={"对策质量": 1.0 + min(4.0, float(hits))},
         off_topic=hits == 0,
+        wrong_prob=0.0,  # 规则引擎无该判定头
         confidence=min(1.0, 0.3 * hits),
         engine="rubric",
     )
 
 
 class RuleBackend:
-    """关键词命中规则评分（L3 兜底档）：确定性 <1ms。
-
-    与 stub 的累积语义不同：本类**单句独立评分**、不累积句缓冲——契约
-    test_reset_between_sentences 要求 reset 后旧句内容不泄漏进本句判定。
-    未知 rubric_id → 空关键词组（全 miss → off_topic、confidence 0）。
-    """
+    """关键词规则评分（L3 兜底档，确定性 <1ms）：单句独立评分、不累积句缓冲（reset 防泄漏契约）。"""
 
     engine = "rubric"
 
@@ -154,14 +165,7 @@ class RuleBackend:
 
 
 class LayaScorer:
-    """laya-322M 多语言检查点本地评分（score 档主力）。
-
-    - 离线硬化：HF_HUB_OFFLINE/TRANSFORMERS_OFFLINE（若未设）——英文路由在未重定向的
-      english 检查点上必失败，按 RuleBackend 同款关键词兜底返回 engine="rubric"，
-      english_fallback += 1，绝不联网。
-    - 构造期 preload(["multilingual"])：冷加载 ~9s 进程启动期一次付清（=warmup）。
-    - 单题前向 ~168ms（8845HS 8 线程基线）；last_infer_ms 记录最近一次前向耗时。
-    """
+    """laya-322M 多语言检查点本地评分（score 档主力）：构造期 preload 付清 ~9s 冷加载，离线强制。"""
 
     engine = "laya-322M"
 
@@ -241,6 +245,7 @@ class LayaScorer:
             choice=choice,
             score={"对策质量": float(expected) + 1.0},
             off_topic=noul > float(rubric["off_topic_threshold"]),
+            wrong_prob=noul,
             confidence=confidence,
             engine=self.engine,
         )

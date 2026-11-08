@@ -1,4 +1,4 @@
-"""T1 遥测 SDK 单测：Ewma 播种、RateWindow 分位、make_event 往返、kind 校验。"""
+"""遥测 SDK 单测：Ewma 播种、RateWindow 分位、make_event 往返、kind 校验。"""
 
 from __future__ import annotations
 
@@ -90,8 +90,7 @@ def test_make_event_kind_alias_and_reject() -> None:
 
 
 def test_make_event_clock_required() -> None:
-    """B2-03②：缺 clock → 构造期 TypeError（裸 perf_counter 缺省分支已删，
-    与 MonoClock 原点不同的静默错值不再可能）。"""
+    """缺 clock → 构造期 TypeError；裸 perf_counter 缺省的静默错值不再可能。"""
     with pytest.raises(TypeError):
         make_event("client", "net.rtt_ms", {"rtt_ctrl_ms": 1.0})  # type: ignore[call-arg]
 

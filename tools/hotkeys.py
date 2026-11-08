@@ -1,4 +1,4 @@
-"""E6.1 tools/hotkeys.py —— 演示全局热键（pynput GlobalHotKeys，免管理员，浏览器失焦仍生效）。
+"""tools/hotkeys.py —— 演示全局热键（pynput GlobalHotKeys，免管理员，浏览器失焦仍生效）。
 
 一切命令经 server:9300 下发（与控制台按钮同一路径——热键只是免鼠标的冗余触发器）；
 ttl_s 到期自动回落是安全网（演示员忘按 F10 也不至于卡死档位）。
@@ -18,7 +18,7 @@ ttl_s 到期自动回落是安全网（演示员忘按 F10 也不至于卡死档
 | ESC×2（1s 内连按两次）| 退出进程             | —               |
 
 用法：
-  ...\\python.exe tools\\hotkeys.py --control ws://192.168.50.1:9300 [--map 热键表.json]
+  ...\\python.exe tools\\hotkeys.py --control ws://127.0.0.1:9300 [--map 热键表.json]
 环境变量 MOCKINTERV_DRY_RUN=1：只打印命令 JSON 不连接（联调前自测）。
 """
 
@@ -41,7 +41,7 @@ from experiments.matrix.ctrl import (  # noqa: E402
     ControlSession, clear_payload, load_net_profile, weaknet_payload,
 )
 
-BW_DIR = "configs/profiles"
+BW_DIR = REPO_ROOT / "configs" / "profiles"
 
 
 def default_map() -> dict[str, tuple[str, dict]]:
@@ -61,7 +61,7 @@ def default_map() -> dict[str, tuple[str, dict]]:
 
 def parse_args() -> argparse.Namespace:
     ap = argparse.ArgumentParser(description="三幕演示全局热键（F1–F10，ESC×2 退出）")
-    ap.add_argument("--control", default="ws://192.168.50.1:9300")
+    ap.add_argument("--control", default="ws://127.0.0.1:9300")  # 部署 IP 走 --control
     ap.add_argument("--map", help="热键表 JSON 覆盖（{\"<f7>\": [\"CMD\", {payload}]}）")
     return ap.parse_args()
 

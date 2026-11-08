@@ -1,6 +1,6 @@
 name = "cam_fast"
 duration_s = 120
-video_source = "camera"        # camera | 视频路径 | obs（EXT-3 capture 钩子）
+video_source = "camera"        # camera | 视频路径 | obs
 audio_source = ["assets/audio/q1_fast.wav", "assets/audio/q2_fast.wav", "assets/audio/q3_fast.wav"]
 questions = "assets/questions/governance.json"
 pose_tier = "c0"                  # 基线默认 c0（L3 形态）

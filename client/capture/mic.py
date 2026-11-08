@@ -1,10 +1,5 @@
-"""麦克风采集线程：InputStream 回调入环 + 独立消费线程组装 100ms AudioChunk。
-
-device="null"：wav 实时重放器（时间基真实消耗，不 burst），无音频设备机器的主验收路径。
-回调侧绝不阻塞：raw deque(maxlen=64) 满丢最旧 + starved 计数；消费线程组包 3200B
-（100ms @16k mono s16le）后放**无损出站队列**（D10：音频不允许丢块，丢块=ASR 缺词；
-积压 >50 块告警不下丢）。
-"""
+"""麦克风采集线程：InputStream 回调入环 + 消费线程组装 100ms AudioChunk；null 模式 = wav 实时重放器（无音频设备主验收路径）。
+回调侧绝不阻塞（deque 满丢最旧+starved 计数）；出站队列**无损**（音频不允许丢块，丢块=ASR 缺词），积压 >50 块告警不下丢。"""
 
 from __future__ import annotations
 
@@ -32,12 +27,7 @@ DEFAULT_WAV = "models/asr_paraformer/0.wav"
 
 
 class MicWorker(threading.Thread):
-    """采集线程（daemon=True，调用方 start()）。
-
-    cfg 键：device(int|"null")、wav（null 模式重放文件，默认 models/asr_paraformer/0.wav）、
-    loop(bool=False)。stats：produced=产出块数 / starved=回调入环队列溢出丢块数（消费
-    太慢）/ backlog=出站无损队列当前深度（>50 告警）。各计数单线程写（GIL 原子读）。
-    """
+    """采集线程（daemon=True，调用方 start()）；stats.produced/starved/backlog 各计数单线程写（GIL 原子读），backlog>50 告警。"""
 
     def __init__(self, cfg: dict | None = None, clock: MonoClock | None = None) -> None:
         super().__init__(name="mic-worker", daemon=True)
@@ -50,7 +40,7 @@ class MicWorker(threading.Thread):
         self._clock = clock or MonoClock()
         self._halt = threading.Event()
         self._raw: deque[bytes] = deque(maxlen=QUEUE_MAX)
-        self._out: deque[AudioChunk] = deque()  # 无损出站队列（D10：丢块=缺词，禁 drop）
+        self._out: deque[AudioChunk] = deque()  # 无损出站队列（丢块=缺词，禁 drop）
         self._stats = {"produced": 0, "starved": 0}
         self._backlog_warned = False
         self._seq = 0
@@ -203,7 +193,7 @@ class MicWorker(threading.Thread):
 def main(argv: list[str] | None = None) -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
-    ap = argparse.ArgumentParser(description="mic capture smoke（DP-3）")
+    ap = argparse.ArgumentParser(description="mic capture smoke：采集数秒并统计音频块")
     ap.add_argument("--null", action="store_true", help="无麦克风：wav 实时重放器")
     ap.add_argument("--device", type=int, default=None, help="真实麦克风索引")
     ap.add_argument("--wav", default=None, help="null 模式重放文件（默认 models/asr_paraformer/0.wav）")

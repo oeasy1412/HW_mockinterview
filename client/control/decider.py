@@ -1,9 +1,5 @@
-"""DecisionFSM — 决策器状态机（T8；D1 裁决：宿主=client 进程）。
-
-§4.2 完整转移表 24 行的唯一实现；_enter 是唯一状态写入口（每跳发 decider.state 遥测）。
-决策主循环（§4.3）：100ms tick → 心跳观测 → 规则边沿 → 状态处置 → 冷却到期。
-FORCE/手动（转移 #3/#8/#15/#20/#24）旁路迟滞与冷却；min-cut 内核经 SolverFn 注入。
-"""
+"""DecisionFSM — 决策器状态机（决策器宿主 = client 进程）。
+完整 24 行转移表的唯一实现；_enter 是唯一状态写入口；决策主循环 100ms tick → 心跳观测 → 规则边沿 → 状态处置 → 冷却到期；FORCE 旁路迟滞与冷却，min-cut 内核经 solve 回调注入（策略模式缝）。"""
 
 from __future__ import annotations
 
@@ -13,22 +9,21 @@ from pydantic import BaseModel
 
 from common.costmodel.solver import MinCutSolution, MonitorSnapshot
 from common.schema.placement import (
-    Assignment, Branch, PlacementConfig, Reason, check_epoch_monotonic, merge_epoch,
+    Assignment, Branch, PlacementConfig, Reason, SCORE_SERVER_TIER,
+    check_epoch_monotonic, merge_epoch,
 )
 from common.telemetry import wire_kind
 from common.util.clock import MonoClock
 from .events import EventRules, SignalSample, Thresholds
 from .rule_shell import apply as shell_apply
-from .rule_shell import ASR_CLIENT_TIER, ASR_SERVER_TIER, tier_assignments, tier_by_band
+from .rule_shell import ASR_CLIENT_TIERS, ASR_CLIENT_TIER, ASR_SERVER_TIER, tier_assignments, tier_by_band
 
+# 五态 = 基础架构.md §5.4 四态 + FAILBACK（安全阀触发后的决策面镜像状态）
 STATES = ("STABLE", "EVALUATING", "SWITCHING", "COOLDOWN", "FAILBACK")
 
 
 class SignalView(Protocol):
-    """FSM 对信号源的最小冻结接口（B2-07；实现者 = SignalHub，测试合成 _Hub duck 兼容）。
-
-    成员 = DecisionFSM 实际消费面（step + _sample）；新增信号先扩此协议再进 FSM。
-    """
+    """FSM 对信号源的最小冻结接口（实现者 = SignalHub）；新增信号先扩此协议再进 FSM。"""
 
     @property
     def heartbeat_dead(self) -> bool: ...
@@ -60,12 +55,12 @@ class SignalView(Protocol):
 
 
 class DecisionConfig(BaseModel):
-    """toml [control] 直映射（B2-04 更名：server.toml [controlplane] 死表已删）。"""
+    """toml [control] 段直映射（client toml 配置）。"""
 
     tick_ms: int = 100
     eval_period_s: float = 5.0
     ack_timeout_ms: float = 2000.0
-    cooldown_s: float = 10.0
+    cooldown_s: float = 30.0
     failback_cooldown_s: float = 30.0
     heartbeat_timeout_s: float = 3.0
     thresholds: Thresholds = Thresholds()
@@ -96,6 +91,7 @@ class DecisionFSM:
         self.cooldowns: dict[Branch, float] = {}
         self.pending_eval: str | None = None
         self.periodic_last_ms = 0.0
+        self.snapshot_last_ms = 0.0  # 决策快照遥测上拍时间（STABLE 态独立计时，与周期评估同周期）
         self.forced_until_ms: float | None = None
         self.patch: dict | None = None  # {epoch, cfg, branches, retry, sent_ms}
         self.recovery_eval = False
@@ -147,7 +143,22 @@ class DecisionFSM:
         now = self._now_ms()
         return all(now >= self.cooldowns.get(b, 0.0) for b in branches)
 
-    # ---- 主循环（§4.3） ----
+    # ---- 主循环 ----
+
+    def _maybe_emit_snapshot(self, now_ms: float) -> None:
+        """决策快照遥测：STABLE 态每 5s 一条（tier+reason+输入信号），只展示不改决策。"""
+        if now_ms - self.snapshot_last_ms < self.cfg.eval_period_s * 1000.0:
+            return
+        self.snapshot_last_ms = now_ms
+        bl = self.signals.backlog()
+        self.emit_event("decision.snapshot", {
+            "tier": self.placement.tier,
+            "reason": self.reason,
+            "fps": self.signals.fps(),
+            "bw_mbps": self.signals.bw_effective(),
+            "rtt_ms": self.signals.rtt_ewma(),
+            "backlog_bytes": bl[1] if bl else None,
+        })
 
     async def run(self, *, stop: Any = None) -> None:
         import asyncio
@@ -159,34 +170,36 @@ class DecisionFSM:
 
     def step(self) -> None:
         now_ms = self._now_ms()
-        self.signals.maybe_emit_rtt(now_ms)  # 接口由 SignalView Protocol 保证（B2-07）
+        self.signals.maybe_emit_rtt(now_ms)  # 接口由 SignalView Protocol 保证
         if self.forced_until_ms is not None and now_ms >= self.forced_until_ms:
             self.forced_until_ms = None
-            self.pending_eval = self.pending_eval or "EV_PERIODIC"  # D5：ttl 到期触发评估
+            self.pending_eval = self.pending_eval or "EV_PERIODIC"  # FORCE ttl 到期 → 挂起一次周期评估
         self.rules.update(self._sample())
         dead = self.signals.heartbeat_dead
         if dead and self.state != "FAILBACK":
-            self._enter("FAILBACK", "EV_SVR_DEAD")  # 转移 #4/#9/#14/#21
+            self._enter("FAILBACK", "EV_SVR_DEAD")  # 任一态心跳判死 → 进 FAILBACK
         elif self.state == "FAILBACK":
             if self.signals.heartbeat_alive:
                 self.recovery_eval = True
-                self._enter("EVALUATING", "EV_PERIODIC")  # 转移 #23
+                self._enter("EVALUATING", "EV_PERIODIC")  # FAILBACK 中重连成功 → 一次性恢复评估
         elif self.state in ("STABLE", "COOLDOWN"):
             ev = self.rules.poll_rising_edges()
             if ev:
-                self.pending_eval = ev  # 转移 #1/#18
+                self.pending_eval = ev  # 规则上升沿事件入队 → 进 EVALUATING
                 self._enter("EVALUATING", ev)
             elif self._periodic_due():
                 self.periodic_last_ms = now_ms
                 self.pending_eval = "EV_PERIODIC"
-                self._enter("EVALUATING", "EV_PERIODIC")  # 转移 #2/#19
+                self._enter("EVALUATING", "EV_PERIODIC")  # 周期评估到期 → 进 EVALUATING
         elif self.state == "EVALUATING":
-            self._evaluate()  # 转移 #5/#6/#7
+            self._evaluate()  # 评估：无差异回 STABLE / 被冷却压制 / 发 patch 进 SWITCHING
         elif self.state == "SWITCHING":
-            self._check_ack_deadline(now_ms)  # 转移 #11/#12/#13
-        self._expire_cooldowns(now_ms)  # 转移 #16/#17
+            self._check_ack_deadline(now_ms)  # ack 死线：继续等待 / 原样重发 / 判死进 FAILBACK
+        self._expire_cooldowns(now_ms)  # 冷却到期：全部到期回 STABLE，否则维持
+        if self.state == "STABLE":
+            self._maybe_emit_snapshot(now_ms)  # 决策快照遥测（展示面，不改决策）
 
-    # ---- 评估（§4.3 _evaluate，调用点①②③④） ----
+    # ---- 评估（_evaluate：解算 → 材化 → 外壳修正 → 差异下发） ----
 
     def _evaluate(self) -> None:
         reason = self.pending_eval or "EV_PERIODIC"
@@ -196,22 +209,22 @@ class DecisionFSM:
         cand = shell_apply(cand, snap, self.rules.restrictions())
         diff = diff_placement(self.placement, cand)
         if not diff:
-            self._enter("STABLE", reason)  # 转移 #5（debug 级，无日志噪音）
+            self._enter("STABLE", reason)  # 评估无差异 → 回 STABLE（debug 级，无日志噪音）
             self.pending_eval = None
             return
         if not self.recovery_eval and not self._cooldown_expired(diff.keys()):
             self.suppressed_by = ",".join(
                 b for b in diff if self._now_ms() < self.cooldowns.get(b, 0.0))
-            self._enter("STABLE", reason)  # 转移 #7
+            self._enter("STABLE", reason)  # 变更支路仍在冷却 → 压制本次，回 STABLE
             self.pending_eval = None
             return
         self.recovery_eval = False
-        self._emit_patch(diff, reason)  # 转移 #6
+        self._emit_patch(diff, reason)  # 有差异且不在冷却 → epoch+1 发 patch 进 SWITCHING
         self.pending_eval = None
 
     @classmethod
     def _reason_of(cls, reason: str) -> Reason:
-        """事件 id → Reason 枚举。B2-04：表外 id（EV_BACKLOG/EV_RTT_DOWN/EV_DEV_RECOVER）
+        """事件 id → Reason 枚举。表外 id（EV_BACKLOG/EV_RTT_DOWN/EV_DEV_RECOVER）
         已收编进 Reason；":branch" 后缀取基名（branch 维度走遥测，不进 patch.reason）。"""
         base = reason.split(":", 1)[0]
         try:
@@ -219,9 +232,17 @@ class DecisionFSM:
         except ValueError:
             return Reason.EV_PERIODIC  # 不可达兜底：PRIORITY 基名 ⊆ 枚举由 test_config_truth 钉死
 
+    def _client_asr_tier(self) -> str:
+        """client 端 asr 档：现役档 ∈ ASR_CLIENT_TIERS 则漂移保留，否则标准 ASR_CLIENT_TIER。"""
+        cur = self.placement.assignments["asr"]
+        if cur.side == "client" and cur.tier in ASR_CLIENT_TIERS:
+            return cur.tier
+        return ASR_CLIENT_TIER
+
     def _materialize(self, sol: MinCutSolution, snap: MonitorSnapshot,
                      reason: str) -> PlacementConfig:
-        """调用点③：side←sol；pose tier 按 BW 频带；asr/score tier 由 side 经 C1/C2/C5。"""
+        """调用点③：side←sol；pose tier 按 BW 频带；asr/score tier 由 side 经 C1/C2/C5。
+        client 端 asr 档漂移保留（_client_asr_tier）：部署配置指定的合法附加档不被周期材化回写。"""
         band = tier_by_band(snap.bw_ewma_mbps, self.cfg.thresholds)
         pose_tier = {"L0": "c2", "L1": "c1", "L2": "c1", "L3": "c0"}[band]
         pose_side = sol.branches["pose"].side
@@ -231,19 +252,20 @@ class DecisionFSM:
         asg = {
             "pose": Assignment(side=pose_side, tier=pose_tier, params=params),
             "asr": Assignment(side=sol.branches["asr"].side,
-                              tier=ASR_CLIENT_TIER if sol.branches["asr"].side == "client"
-                              else ASR_SERVER_TIER),
+                              tier=ASR_SERVER_TIER if sol.branches["asr"].side == "server"
+                              else self._client_asr_tier()),
             "score": Assignment(side=sol.branches["score"].side,
-                                tier="rubric" if sol.branches["score"].side == "client"
-                                else "laya-322M"),
+                                tier=SCORE_SERVER_TIER),  # 四档评分恒 laya，档位只变执行位置
         }
         return self._mk_placement(asg, self._reason_of(reason), self.epoch, band)
 
     def _emit_patch(self, diff: dict[Branch, Assignment], reason: str) -> None:
-        """转移 #6/#3/#8/#15/#20/#24 共用：epoch+1、广播、启动 ack 死线。"""
+        """周期评估与 FORCE/手动下发共用的出口：epoch+1、广播、启动 ack 死线。"""
         new_epoch = self.epoch + 1
+        # 带分支后缀的事件（EV_DEV_RECOVER:pose 等）须剥后缀取基名——直接 Reason()
+        # 枚举化会 ValueError 炸掉 FSM 线程（决策永久卡死在 EVALUATING）
         cfg = self._mk_placement(
-            {**self.placement.assignments, **diff}, Reason(reason), new_epoch,
+            {**self.placement.assignments, **diff}, self._reason_of(reason), new_epoch,
             self._tier_of(diff))
         self.epoch = new_epoch
         self.patch = {"epoch": new_epoch, "cfg": cfg, "branches": sorted(diff.keys()),
@@ -266,21 +288,21 @@ class DecisionFSM:
 
     def _check_ack_deadline(self, now_ms: float) -> None:
         if self.patch is None or now_ms < self.patch["sent_ms"] + self.cfg.ack_timeout_ms:
-            return  # 转移 #11（继续等待）
+            return  # ack 死线未到：继续等待
         if self.patch["retry"] == 0:
             self.patch["retry"] = 1
             self.patch["sent_ms"] = now_ms
-            self.emit_patch_fn(self.patch["cfg"])  # 转移 #12：原样重发（epoch 不变）
+            self.emit_patch_fn(self.patch["cfg"])  # 死线到且未重发过：原样重发（epoch 不变）
             self.emit_event("decider.event", {"event": "exec.ack.timeout",
                                               "epoch": self.patch["epoch"]})
         else:
             self.emit_event("decider.event", {"event": "exec.fail",
                                               "epoch": self.patch["epoch"]})
             self.patch = None
-            self._enter("FAILBACK", "EV_SVR_DEAD")  # 转移 #13（执行器看门狗接管）
+            self._enter("FAILBACK", "EV_SVR_DEAD")  # 重发仍无 ack → 判执行器失联（看门狗接管）
 
     def on_ack(self, ack: dict) -> None:
-        """转移 #10；部分 ACK 逐支路记录（executor 单 ACK 覆盖全部 diff 支路）。"""
+        """ack 采纳 → 进 COOLDOWN；部分 ACK 逐支路记录（executor 单 ACK 覆盖全部 diff 支路）。"""
         if self.patch is None or ack.get("epoch") != self.patch["epoch"]:
             return  # 旧 ACK 忽略
         ok = bool(ack.get("ok", False))
@@ -302,10 +324,10 @@ class DecisionFSM:
             "applied_ms": self.last_applied_ms, "reason": self.reason,
             "detail": ack.get("detail", {})})
         self.patch = None
-        self._enter("COOLDOWN", self.reason)  # 转移 #10
+        self._enter("COOLDOWN", self.reason)  # patch 采纳 → 各支路进冷却
 
     def on_hello_ack(self, msg: dict) -> None:
-        """转移 #22：merge_epoch 采纳 + 30s 长冷却 + 一次性恢复评估位。"""
+        """重连 hello：merge_epoch 采纳 + 30s 长冷却 + 一次性恢复评估位。"""
         merged = merge_epoch(self.epoch, int(msg.get("epoch", 0)))
         self.epoch = merged
         now = self._now_ms()
@@ -321,7 +343,7 @@ class DecisionFSM:
         self.epoch = max(self.epoch, cfg.epoch)
         self.placement = cfg
 
-    # ---- 命令（转移 #3/#8/#15/#20/#24；旁路迟滞与冷却） ----
+    # ---- 命令（FORCE/手动下发；旁路迟滞与冷却） ----
 
     def on_command(self, cmd: str, payload: dict) -> dict:
         if cmd == "FORCE_TIER":
@@ -346,7 +368,7 @@ class DecisionFSM:
             return {"ok": True, "epoch": self.epoch}
         return {"ok": False, "err": "unknown_cmd"}
 
-    # ---- 冷却到期（转移 #16/#17） ----
+    # ---- 冷却到期 ----
 
     def _expire_cooldowns(self, now_ms: float) -> None:
         expired = [b for b, dl in self.cooldowns.items() if now_ms >= dl]
@@ -354,8 +376,8 @@ class DecisionFSM:
             del self.cooldowns[b]
         if self.state == "COOLDOWN":
             if not self.cooldowns:
-                self._enter("STABLE", self.reason)  # 转移 #16
-            # else 转移 #17：维持
+                self._enter("STABLE", self.reason)  # 全部支路冷却到期 → 回 STABLE
+            # else 仍有支路在冷却 → 维持 COOLDOWN
 
     # ---- 状态出口（ControlLink state 推送素材） ----
 

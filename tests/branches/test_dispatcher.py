@@ -1,4 +1,4 @@
-"""DP-W3 SentenceDispatcher 全语义（合成桩，无真实模型）。
+"""SentenceDispatcher 全语义（合成桩，无真实模型）。
 
 覆盖：sid 去重、<2 字跳过、本地直调盖章、remote future 完成路径、超时 fallback
 （fake Future 手动置状态 / remote_timeout_s=0 即超龄）、straggler 跨边界计数。
@@ -67,11 +67,49 @@ def remote_result() -> ScoreResult:
     )
 
 
+class TestAsyncLocalSubmit:
+    """本机 laya 异步提交缝：句收口不被推理阻塞（三支路并行的关键保证）。"""
+
+    def test_on_sentence_close_returns_before_inference_completes(self) -> None:
+        import threading
+        import time as time_mod
+
+        from common.backends.types import ScoreResult as SR
+
+        slow = SR(sentence_id=0, choice=["优点"], score={"对策质量": 4.0},
+                  off_topic=False, confidence=0.8, engine="laya-322M")
+        release = threading.Event()
+        calls: list[str] = []
+
+        def slow_submit(sid: int, text: str, rubric_id: str) -> Future:
+            calls.append(rubric_id)
+
+            def run() -> SR:
+                release.wait(2.0)  # 模拟 laya 385ms 推理未完成
+                return SR(sentence_id=0, choice=["优点"], score={"对策质量": 4.0},
+                          off_topic=False, confidence=0.9, engine="laya-322M")
+
+            f: Future = Future()
+            threading.Thread(target=lambda: f.set_result(run()), daemon=True).start()
+            return f
+
+        sink = Sink()
+        d = SentenceDispatcher(local=RuleBackend(), remote_submit=slow_submit, on_result=sink)
+        t0 = time_mod.perf_counter()
+        d.on_sentence_close(1, "我的优点是擅长数据分析。", "interview-v1-strengths-weaknesses", 100.0)
+        elapsed = time_mod.perf_counter() - t0
+        assert elapsed < 0.1  # 句收口立即返回（评分在别的线程跑）——三支路并行
+        release.set()
+        out = d.poll(2.0)
+        assert len(out) == 1 and out[0].rubric_id == "interview-v1-strengths-weaknesses"
+        assert out[0].sentence_id == 1 and calls == ["interview-v1-strengths-weaknesses"]
+
+
 class TestLocalDirect:
     def test_stamps_sentence_id_and_emits(self) -> None:
         sink = Sink()
         d = SentenceDispatcher(local=RuleBackend(), on_result=sink)
-        d.on_sentence_close(7, "应坚持党建引领，发动居民自治。", "civil-v1-community", ts_ms=1234.5)
+        d.on_sentence_close(7, "我的优点是擅长数据分析。", "interview-v1-strengths-weaknesses", ts_ms=1234.5)
         assert len(sink.items) == 1
         r, ts = sink.items[0]
         assert r.sentence_id == 7  # 本地结果盖章

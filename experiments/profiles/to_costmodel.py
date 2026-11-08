@@ -1,18 +1,5 @@
-"""E1.5 to_costmodel.py —— profiling 结果校验、回填成本参数、min-cut 决策 diff（04 计划 §3）。
-
-- 读 --runs 各 profiling run 目录的 profiles/*.json，按 key+side 建索引，合并取 L/R；
-- 必需键清单（profile_common.PARAM_SPECS required + L/R 侧配对）缺失 → 退出码 3；
-  n < --min-n → 退出码 3；cv = std/mean > --max-cv → WARN（--strict → 退出码 4）；
-- 生成 common/costmodel/params_YYYYMMDD.toml（结构与 CostParams 加载器一致：
-  [meta] + [pose]/[asr]/[score] nodes/edges；溯源放 [meta.provenance]，机器可读且不破坏加载）；
-- --compare：对带宽扫描表逐点用旧/新参数复算 solve_min_cut（EXT-5），输出决策翻转 diff。
-  异常跳变（小幅参数变化大面积翻转）= PR 评审议题。
-
-用法：
-  ...\\python.exe experiments\\profiles\\to_costmodel.py ^
-      --runs experiments\\results\\<run_server> experiments\\results\\<run_client> ^
-      --out common\\costmodel\\params_test.toml --compare common\\costmodel\\params.toml
-"""
+"""to_costmodel.py —— profiling 结果校验、回填成本参数 TOML、min-cut 决策 diff。
+缺必需键/样本不足退出码 3，cv 超界 strict 退出码 4；异常跳变（小幅参数变化大面积翻转）= 评审议题。"""
 
 from __future__ import annotations
 
@@ -135,8 +122,7 @@ def fmt(x: float) -> str:
 
 
 def synth_toml(idx: dict, run_ids: list[str]) -> str:
-    """合成 CostParams 兼容 TOML。溯源注释逐值附；机器可读段放 [meta.provenance]
-    （加载器忽略 meta 内未知键——顶层 [provenance] 会被当作支路表校验而破坏加载）。"""
+    """合成 CostParams 兼容 TOML；溯源放 [meta.provenance]（顶层 [provenance] 会被当支路表校验破坏加载）。"""
     today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     prov: dict[str, str] = {}
 
@@ -241,7 +227,7 @@ def mincut_diff(new_path: Path, old_path: Path, out_txt: Path) -> int:
         from common.costmodel.params import load_params
         from common.costmodel.solver import MonitorSnapshot, solve_min_cut
     except ImportError as e:
-        print(f"WARN: EXT-5 solver 不可用（{e}），--compare 跳过", file=sys.stderr)
+        print(f"WARN: solver 不可用（{e}），--compare 跳过", file=sys.stderr)
         return -1
     old_p, new_p = load_params(old_path), load_params(new_path)
     flips = 0

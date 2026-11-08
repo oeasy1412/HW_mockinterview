@@ -22,8 +22,7 @@ class CodecError(ValueError):
 
 
 def pack_keypoints(ts_ms: float, frame_seq: int, pts: np.ndarray, *, half: bool = False) -> bytes:
-    """pack 前 validate_keypoints；half=True 走 float16（带宽实验档，默认关）。
-    非法 dtype/shape → ValueError。"""
+    """pack 前 validate_keypoints；half=True 走 float16（带宽实验档，默认关）。"""
     validate_keypoints(pts)
     dtype = 1 if half else 0
     head = _HEADER.pack(_MAGIC, _VER, dtype, frame_seq & 0xFFFFFFFF, float(ts_ms))

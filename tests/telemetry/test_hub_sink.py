@@ -1,4 +1,4 @@
-"""T2 单测：hub 扇出/慢消费者、jsonl 落盘轮转、run_id 三级优先级、summary 冻结列。"""
+"""hub 扇出/慢消费者、jsonl 落盘轮转、run_id 三级优先级、summary 冻结列。"""
 
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ from server.telemetry_sink import (
 
 
 def _ev(kind: str, value, seq: int = 0) -> TelemetryEvent:
-    return make_event("client", kind, value, seq=seq, clock=FakeClock())  # clock 必填（B2-03②）
+    return make_event("client", kind, value, seq=seq, clock=FakeClock())  # clock 必填
 
 
 async def test_hub_fanout_two_subscribers() -> None:

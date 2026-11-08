@@ -1,7 +1,7 @@
 # server.toml —— server 生产档配置（数据面 + 控制面单文件；单机回环与局域网双机同构）
 # 数据面表由 ImplDataPlane 落地（与 dev_server.toml 同构）；控制面表由 ImplIntegrate 追加。
-# 注意：:8000 唯一属主 = server/__main__.py 的 start_console_http（stdlib）；
-# Gateway 无 HTTP 挂载（B2-11 集成收官摘除，ServerConfig.console_port 字段已删）。
+# 注意：:8300 唯一属主 = server/__main__.py 的 start_console_http（stdlib）；
+# Gateway 无 HTTP 挂载（集成收官摘除，ServerConfig.console_port 字段已删）。
 
 [server]
 host = "127.0.0.1"
@@ -10,7 +10,7 @@ control_port = 9300
 telemetry_port = 9301
 
 [dataplane]
-max_sessions = 1             # B2-12 警示：调大前必须完成三件事（pools 引擎按会话实例化 /
+max_sessions = 1             # 警示：调大前必须完成三件事（pools 引擎按会话实例化 /
                              # BWProber 按会话分桶 / applier 会话路由）——绝非改一个数，
                              # 否则双 session worker 并发调用同一引擎实例=未定义行为
 
@@ -28,19 +28,19 @@ zipformer_threads = 2
 preload = true               # laya 冷加载 ~9s 在进程启动期消化
 
 [pose]
-warm_tiers = ["c0", "c1", "c2"]  # 部署配置，非协议真相（B2-02⑤：协议目录单点 = placement.py）；
-                                 # B2-12：c0 预热——消弱网降 L3 首刀冷建（实测 c1 首次
+warm_tiers = ["c0", "c1", "c2"]  # 部署配置，非协议真相（协议目录单点 = placement.py）；
+                                 # c0 预热——消弱网降 L3 首刀冷建（实测 c1 首次
                                  # 1944ms / c2 247ms；冷建期四端口全停，:9000 ping_timeout=3 逼近红线）
 
 [sink]
 results_dir = "experiments/results"
 
-# ---------------------------------------------------------------- 控制面（03 计划 §4）
-# 决策器在 client 进程（D1 裁决）：决策参数与迟滞阈值的唯一配置真相 =
+# ---------------------------------------------------------------- 控制面
+# 决策器在 client 进程（设计裁决）：决策参数与迟滞阈值的唯一配置真相 =
 # configs/client_*.toml [control]（DecisionConfig/Thresholds 直映射，单点见
 # client/control/events.py Thresholds）。server 侧只做 :9300/:9301 中继与遥测汇聚，
-# 无决策参数（B2-04：原 [controlplane] 对照死表已删——双表必漂移）。
+# 无决策参数（原 [controlplane] 对照死表已删——双表必漂移）。
 
 [probe]
-alpha = 0.3                  # BWProber EWMA（D3）
+alpha = 0.3                  # BWProber EWMA
 period_s = 2.0

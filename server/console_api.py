@@ -1,15 +1,5 @@
-"""控制台后端（T11）：:8000 = /api/snapshot + /healthz + console/ 静态托管。
-
-环境事实修正：venv 无 fastapi/uvicorn 且禁 pip install → 以 stdlib http.server 实现
-（ThreadingHTTPServer 后台线程）。
-
-B2-11 归一口径：本模块整体拥有 :8000；/healthz 由调用方经 healthz_fn 注入（生产档
-__main__ 一份、demo 一份）。Gateway 的内置 HTTP 接缝（_process_http/_http_conn/
-serve_http/HttpHook + ServerConfig.console_port）已随集成收官摘除——:8000 仅剩
-本模块一个监听者。
-    srv = start_console_http(fsm_provider, healthz_fn=...)   # 非阻塞
-    ...
-    stop_console_http(srv)
+"""控制台后端：:8300 唯一属主（/api/snapshot + /healthz + console/ 静态），stdlib 实现。
+外观模式：Gateway 不含任何 HTTP 接缝，:8300 仅本模块一个监听者。
 """
 
 from __future__ import annotations
@@ -32,6 +22,10 @@ def build_handler(fsm_provider: Callable[[], dict],
 
         def log_message(self, fmt, *args):  # 静默访问日志
             pass
+
+        def end_headers(self):  # 静态文件禁缓存：改了 js/css 刷新即生效，防旧缓存白屏
+            self.send_header("Cache-Control", "no-store")
+            super().end_headers()
 
         def _json(self, code: int, obj: dict) -> None:
             blob = json.dumps(obj, ensure_ascii=False).encode("utf-8")
@@ -67,7 +61,7 @@ def build_handler(fsm_provider: Callable[[], dict],
 
 def start_console_http(fsm_provider: Callable[[], dict], *,
                        healthz_fn: Callable[[], dict] | None = None,
-                       host: str = "127.0.0.1", port: int = 8000) -> ThreadingHTTPServer:
+                       host: str = "127.0.0.1", port: int = 8300) -> ThreadingHTTPServer:
     srv = ThreadingHTTPServer((host, port), build_handler(fsm_provider, healthz_fn))
     import threading
     threading.Thread(target=srv.serve_forever, daemon=True, name="console-http").start()

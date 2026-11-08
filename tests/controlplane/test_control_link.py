@@ -1,8 +1,8 @@
-"""P0-B 回归：ControlLink._on_pong 钟差采样 —— pong 携 server 单调钟，
-offset = 中位(server_ts − client_send_ts)（server − client 方向），RTT 仍用本端发收差。
-"""
+"""回归：ControlLink._on_pong 钟差采样——offset=中位(server_ts−client_send_ts)（server−client 方向），RTT 仍用本端发收差。"""
 
 from __future__ import annotations
+
+import asyncio
 
 import pytest
 
@@ -93,7 +93,39 @@ def test_pong_wrong_seq_ignored() -> None:
 
 
 def test_hello_epoch_uses_executor_truth() -> None:
-    """P0-A F5：hello epoch 出口 = executor 已生效真相（阀后高段重连不降级）。"""
+    """hello epoch 出口 = executor 已生效真相（阀后高段重连不降级）。"""
     link, _hub, _valve, ex = _link()
     ex.epoch = 0x8000_0000 | 43
     assert link._hello()["epoch"] == 0x8000_0000 | 43
+
+
+def test_next_question_relayed_to_executor():
+    """NEXT_QUESTION 命令：loop 线程同步落地执行器，ack 回传 req_id。"""
+    hub, valve = _Hub(), _Valve()
+
+    class _QExec:
+        def __init__(self):
+            self.payloads: list = []
+
+        def on_next_question(self, payload):
+            self.payloads.append(payload)
+            return {"resp": "ack", "payload": {"rubric_id": "q2", "index": 2, "total": 3}}
+
+    ex = _QExec()
+    link = ControlLink("ws://127.0.0.1:9300", "t", fsm=_Fsm(), hub=hub, valve=valve,
+                       executor=ex, clock=_Clock())
+    sent: list = []
+
+    async def fake_send(ws, msg):
+        sent.append(msg)
+
+    link._send = fake_send
+
+    async def go():
+        await link._dispatch_command(object(), {"cmd": "NEXT_QUESTION", "req_id": "r7",
+                                                "payload": {}})
+
+    asyncio.run(go())
+    assert ex.payloads == [{}]
+    assert sent == [{"resp": "ack", "payload": {"rubric_id": "q2", "index": 2, "total": 3},
+                     "req_id": "r7"}]

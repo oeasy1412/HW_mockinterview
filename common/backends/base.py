@@ -1,9 +1,4 @@
-"""backends 三支路 Protocol（D6/OQ1 裁决签名）。
-
-- estimate(frame) -> Optional[Keypoints]（无人形 → None）
-- transcribe(chunk) -> list[Transcription]（流式增量，一次可能 0~N 条）
-- 句生命周期显式 open_sentence()/close_sentence()（原 flush 语义并入 close_sentence）
-"""
+"""backends 三支路 Protocol：策略模式接缝，本地引擎/远程桩/合成桩同签名可互换，等价性由 contract.py 保证。"""
 
 from __future__ import annotations
 

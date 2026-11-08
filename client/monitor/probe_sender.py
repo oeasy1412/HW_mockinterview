@@ -1,9 +1,5 @@
-"""ProbeSender — client :9000 主动探测发送器（§3 信号2 上行半区）。
-
-每 period_s：n = clamp(bw_est×0.1s/8, 16KB, 128KB)/16KB（round，≥1）帧逐帧
-link.send_probe；on_probe_echo 按 probe_id 聚 burst，取最小 send→echo RTT
-（抗排队膨胀，D2 双源之数据面源）→ 经 reporter 发 net.rtt_ms {rtt_data_ms}。
-"""
+"""ProbeSender — client :9000 主动探测发送器（带宽信号的上行半区）。
+每 period_s 发 clamp(bw_est×0.1s/8, 16KB, 128KB) 探测帧；echo 按 probe_id 聚 burst 取最小 RTT（抗排队膨胀，rtt 数据面源）。"""
 
 from __future__ import annotations
 
@@ -49,7 +45,7 @@ class ProbeSender:
         self._bw_est_mbps = max(0.05, float(v))
 
     def burst_frames(self) -> int:
-        """自适应帧数：clamp(bw_est×0.1/8, 16KB, 128KB)/chunk，round 后 ≥1（D3）。"""
+        """自适应帧数：clamp(bw_est×0.1/8, 16KB, 128KB)/chunk，round 后 ≥1。"""
         bytes_target = self._bw_est_mbps * 1e6 * (self._cfg.target_duration_ms / 1000.0) / 8.0
         clamped = max(self._cfg.min_burst_bytes, min(self._cfg.max_burst_bytes, bytes_target))
         return max(1, round(clamped / self._cfg.chunk))
@@ -79,7 +75,7 @@ class ProbeSender:
             self._finalize(p)
 
     def _on_echo(self, probe_id: int, idx: int, of: int, payload: bytes, rx_mono_ms: float) -> None:
-        """link.on_probe_echo 回调（ImplDataPlane 契约签名）。"""
+        """link.on_probe_echo 回调（数据面链路契约签名）。"""
         b = self._open.get(int(probe_id))
         if b is None:
             return

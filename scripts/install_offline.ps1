@@ -1,6 +1,5 @@
-﻿# E5.5 install_offline.ps1 —— 离线 wheels 装机（两机；断网机禁 Wi-Fi 后完整跑通）
-# 装机 runbook 序列：install_offline -> sync_models -> seed_pose_models -> check_env
-# 前置：wheels\ 目录由开发机 make_wheels.ps1 制作（介质预留 >=3GB，torch CPU 轮子大）
+﻿# install_offline.ps1 —— 离线 wheels 装机（前置：wheels\ 由 make_wheels.ps1 制作，介质 >=3GB）
+# 装机序列：install_offline -> sync_models -> seed_pose_models -> check_env
 
 param(
   [string]$Repo = "D:\mockinterview",
@@ -40,7 +39,7 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 Write-Host "== freeze → requirements.lock =="
-& $Py -m pip freeze | Out-File -Encoding utf8 "$Repo\requirements\requirements.lock"
+& $Py -m pip freeze | Out-File -Encoding utf8 "$Repo\requirements.lock"
 
 Write-Host "== 模型同步 + tflite 预置（models\ 已随介质拷入则 sync --verify 即可）=="
 if (Test-Path "$Repo\models\manifest.json") {

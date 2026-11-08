@@ -1,11 +1,4 @@
-"""弱网整形（D7 修订，08 附录 E1：RateLimiter 死类已删——生产零调用）。
-
-铁律：实例只允许挂数据面 :9000（挂载点由调用方先过 assert_media_only）。
-WeakNetShaper 是参考实现——当前生产整形 = client.app._LinkShaper（令牌桶直挂
-DataPlaneLink，set_profile 内 assert_media_only 运行时守卫）；本类保留
-latency/jitter/loss 注入语义供弱网实验接线复用，另带 WS 积压记账
-（01 T7 监测信号 3：note_enqueued/note_flushed）。
-"""
+"""弱网整形参考实现（生产整形 = client.app._LinkShaper）。铁律：实例只允许挂数据面 :9000（先过 assert_media_only）。"""
 
 from __future__ import annotations
 
@@ -23,8 +16,7 @@ async def _drain(
     bucket: TokenBucket, n_bytes: int, *, sleep: Callable[[float], Awaitable[None]],
     wait_ms: list[float],
 ) -> None:
-    """按容量分块取令牌：块 ≤ capacity 等待后恒可满足，帧大于 burst 也能串行发出。
-    单次 sleep ≤0.1s（改档/关闭及时生效）。"""
+    """按容量分块取令牌，块 ≤ capacity 恒可满足；单次 sleep ≤0.1s 保改档/关闭及时生效。"""
     remaining = n_bytes
     chunk_max = max(1, int(bucket.capacity_bytes))
     while remaining > 0:
@@ -38,11 +30,7 @@ async def _drain(
 
 
 class WeakNetShaper:
-    """参考实现（B2-01②，生产整形 = client.app._LinkShaper）：数据面发送装饰器，
-    server 侧下行同款可选。串行化发送：令牌桶 acquire → 丢包判定 →
-    asyncio.sleep(latency±jitter) → ws_send。队头阻塞是有意为之（串行链路物理
-    近似）。丢包/积压计数进 stats；latency/jitter/loss 注入语义是保留价值
-    （_LinkShaper 仅落实速率档）。"""
+    """数据面发送装饰器（生产同款语义在 client.app._LinkShaper）：串行化发送（队头阻塞有意，串行链路物理近似）。"""
 
     def __init__(
         self,
@@ -58,7 +46,6 @@ class WeakNetShaper:
         self._latency_ms = 0.0
         self._jitter_ms = 0.0
         self._loss_pct = 0.0
-        self._rate_direction: Literal["up", "both"] = "up"
         self._latency_direction: Literal["up", "down", "both"] = "both"
         self._lock = asyncio.Lock()
         self._inflight = 0
@@ -75,14 +62,9 @@ class WeakNetShaper:
         latency_ms: float = 0.0,
         jitter_ms: float = 0.0,
         loss_pct: float = 0.0,
-        rate_direction: Literal["up", "both"] = "up",
         latency_direction: Literal["up", "down", "both"] = "both",
     ) -> None:
-        """INJECT_WEAK_NET 执行体：rate 只限上行（本路径即上行；both 同 up），
-        latency 上下行都加（down 档在本路径不生效，由对端 shaper 承担）。
-        0 语义归一（B2-01③，与执行器 rate<=0 → clear 同一口径）：
-        None/0/负值 = 清除限速（0=完全阻断语义随 RateLimiter 删除作废）。
-        bucket 已存在时复用 set_rate（P2-9：连续改档不回满突发）。"""
+        """INJECT_WEAK_NET 执行体：rate 只限上行；None/0/负=清限速；复用 set_rate 保连续改档不回满突发。"""
         if rate_mbps is not None and rate_mbps > 0:
             if self._bucket is not None:
                 self._bucket.set_rate(rate_mbps * 1e6)
@@ -93,7 +75,6 @@ class WeakNetShaper:
         self._latency_ms = latency_ms
         self._jitter_ms = jitter_ms
         self._loss_pct = loss_pct
-        self._rate_direction = rate_direction
         self._latency_direction = latency_direction
 
     def clear(self) -> None:

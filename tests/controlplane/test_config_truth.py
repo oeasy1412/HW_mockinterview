@@ -1,13 +1,4 @@
-"""配置真相一致化守卫（B2-04）。
-
-- 三个 client toml 显式写的 [control.thresholds] 键必须是 Thresholds 的合法字段
-  且与冻结默认相等（写错键名=静默失效，这里先红）；
-- EventRules 产出的每个事件 id 都能落进 Reason 枚举（_REASON_FALLBACK 已删，
-  新增规则忘扩枚举时这里红，不再静默落 EV_PERIODIC）；
-- server.toml 不得再出现 [controlplane] 决策参数对照死表（唯一真相在 client [control]）；
-- R_bps 表只有 common.costmodel.params 一份（monitor/rule_shell 同引一对象）；
-- SignalHub 的 laya streak 判定吃注入的 Thresholds（调阈值必达 hub）。
-"""
+"""配置真相一致化守卫：toml 阈值键=冻结默认、事件 id 必落 Reason 枚举、server.toml 无决策死表、R_bps 单点在 costmodel.params、hub 吃注入 Thresholds（防静默失效/对照死表回归）。"""
 
 from __future__ import annotations
 
@@ -37,7 +28,7 @@ def test_client_toml_threshold_keys_match_frozen_defaults(name: str) -> None:
     for key, value in explicit.items():
         assert key in Thresholds.model_fields, f"{name}: 未知阈值键 {key}（拼错=静默失效）"
         assert value == getattr(defaults, key), \
-            f"{name}: {key}={value} 偏离冻结默认 {getattr(defaults, key)}（D4 定稿不得擅改）"
+            f"{name}: {key}={value} 偏离冻结默认 {getattr(defaults, key)}（定稿值不得擅改）"
 
 
 def test_every_eventrules_id_maps_to_reason_enum() -> None:
@@ -87,7 +78,7 @@ def _score_client_placement() -> PlacementConfig:
         reason=Reason.EV_MANUAL, origin_ts_ms=0.0)
 
 def test_signal_hub_laya_streak_thresholds_injectable() -> None:
-    """调 Thresholds.laya_max_ms 必须改变 hub streak 判定（B2-04③ 的存在意义）。"""
+    """调 Thresholds.laya_max_ms 必须改变 hub streak 判定（阈值可注入的意义所在）。"""
     ms = 400.0
     custom = Thresholds(laya_max_ms=300.0, laya_min_ms=100.0)
     hub = SignalHub(placement_provider=_score_client_placement, thresholds=custom)

@@ -1,8 +1,5 @@
 """LocalPoseBackend：本地 mediapipe 姿态后端（实现 PoseBackend Protocol）。
-
-Frame.jpeg → decode_jpeg → PoseEngine.estimate_bgr → Keypoints；无人形 → None。
-EMA 平滑状态由 router（EmaSmoother）持有，此处 reset() 为空操作。
-"""
+Frame.jpeg → decode_jpeg → estimate_bgr → Keypoints，无人形 → None；EMA 状态在 router 侧持有，reset() 为空操作。"""
 
 from __future__ import annotations
 

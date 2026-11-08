@@ -1,9 +1,5 @@
-"""DP-4 验收：BranchRouter 全语义单测（MockBackend，不加载真模型）。
-
-覆盖：epoch 不增被拒；pose 同端换档 retiered；跨端迁移 crossfaded（0x13+窗口收敛）与
-800ms 回滚；asr resubscribed/model-swapped；score sentence-boundary；fail_l3 命名空间；
-feed_audio 端到端字幕锚定；sid 零重置。
-"""
+"""BranchRouter 全语义单测（MockBackend，不加载真模型）。
+覆盖：epoch 不增被拒、pose 同端换档/跨端迁移 crossfaded 与 800ms 回滚、asr resubscribe/model-swap、score 句边界、fail_l3 命名空间、feed_audio 端到端字幕锚定、sid 零重置。"""
 
 from __future__ import annotations
 
@@ -269,12 +265,12 @@ def test_asr_resubscribe_cross_side() -> None:
     ack = router.apply(make_cfg(2, asr=("client", "zipformer-zh-14M-int8")))
     assert ack.ok and ack.detail["asr"] == DETAIL_RESUBSCRIBED
     assert mocks["asr"].close_count == 1  # 半切换收口
-    assert mocks["asr_14m"].open_count >= 0
+    assert mocks["asr_14m"].open_count == 1  # 改订阅恰开一次新端
 
 
 def test_asr_model_swap_same_side() -> None:
     """C1/C2 下同端换档位不可表达（side 决定 tier）；直接驱动 _apply_asr 验证
-    计划 §6.1 detail 表的 model-swapped 语义仍在（服务端未来换模型实例用）。"""
+    model-swapped 语义仍在（服务端未来换模型实例用）。"""
     router, mocks = make_router(make_cfg(1, asr=("server", "paraformer-large-int8")))
     router.asr_remote = mocks["asr"]
     router.on_sentence_open()  # 有在途句才会触发 close
@@ -326,7 +322,7 @@ def test_fail_l3_namespace_and_local() -> None:
         snap = router.snapshot()
         assert snap["branches"]["pose"] == {"backend": "client", "tier": "c0"}
         assert snap["branches"]["asr"] == {"backend": "client", "tier": "zipformer-zh-14M-int8"}
-        assert snap["branches"]["score"] == {"backend": "client", "tier": "rubric"}
+        assert snap["branches"]["score"] == {"backend": "client", "tier": "laya-322M"}
         # 恢复路径=普通 SET_PLACEMENT（决策器 epoch 超过 failover 合并值后继续单调）；
         # pose client→server 又是一次跨端迁移：feeder 线程并发喂数据驱动窗口收敛
         ack2 = router.apply(make_cfg(0x8000_0000 | 3, pose=("server", "c1")))
@@ -390,7 +386,7 @@ def test_short_sentence_not_scored() -> None:
     assert router.dispatcher.stats["skipped"] == 1
 
 
-# ---------------------------------------------------------------- B2-06①② 装配整洁化
+# ---------------------------------------------------------------- 句门装配等价性（on_audio_chunk 路径）
 
 class ScriptedGate:
     """句门测试桩：按 {chunk_seq: "open"|"close"} 脚本吐事件（免 torch）。"""

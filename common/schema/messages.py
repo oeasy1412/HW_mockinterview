@@ -1,9 +1,4 @@
-""":9000 数据面 WS 协议 v1（冻结格式，02 计划 §3）。
-
-32B 定长头 + meta JSON + payload；每条 WS message 恰好一条信封帧。
-本模块无 IO：只含 MsgType、pack/unpack_envelope、meta TypedDict 与 META_KEYS 校验表、
-0x20 音频组包（u8 包数 + N×(u16LE 长度 + packet)，见 §4）。
-"""
+""":9000 数据面 WS 协议 v1（冻结格式）：32B 定长头 + meta JSON + payload，一 WS message 一信封帧。无 IO。"""
 
 from __future__ import annotations
 
@@ -49,8 +44,7 @@ class MsgType(IntEnum):
     PROBE_ECHO = 0x51
 
 
-# ---------------------------------------------------------------------------
-# meta TypedDict（§3.4；★=必填进 META_KEYS，○=选填仅文档）
+# meta TypedDict（★=必填进 META_KEYS，○=选填仅文档）
 
 
 class SessionOpenMeta(TypedDict):
@@ -249,10 +243,7 @@ def pack_envelope(
     flags: int = 0,
     ver: int = PROTO_VER,
 ) -> bytes:
-    """信封序列化。meta 用紧凑 JSON（separators=(',',':')，UTF-8）。
-
-    seq/ts_ms 由调用方（link/server 发送路径）填：seq=连接内单调 +1，ts_ms=MonoClock.now_ms()。
-    """
+    """信封序列化；meta 紧凑 JSON。seq 由发送方连接内单调 +1，ts_ms 用 MonoClock。"""
     meta_buf = json.dumps(meta or {}, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
     return _HEADER.pack(
         ver,
@@ -269,10 +260,7 @@ def pack_envelope(
 
 
 def unpack_envelope(buf: bytes | bytearray | memoryview) -> Envelope:
-    """反序列化；长度/ver/JSON 不合法 → FrameError。
-
-    完整性断言 len(buf)==32+meta_len+payload_len（计划 §3.2：不等即 ERROR+计数，由调用方消费）。
-    """
+    """反序列化；长度/ver/JSON 不合法 → FrameError，长度不齐视为 ERROR 由调用方消费。"""
     view = bytes(buf)
     if len(view) < _HEADER.size:
         raise FrameError(f"frame too short: {len(view)} < {_HEADER.size}")
@@ -293,8 +281,7 @@ def unpack_envelope(buf: bytes | bytearray | memoryview) -> Envelope:
     return Envelope(mtype, sid, ref, seq, ts_ms, meta, payload, ver=ver, flags=flags)
 
 
-# ---------------------------------------------------------------------------
-# 0x20 AUDIO_UP payload 组包（§4）：5×20ms 包 MUST 合并发送
+# 0x20 AUDIO_UP payload 组包：5×20ms 包 MUST 合并发送
 
 
 def pack_audio_payload(packets: list[bytes]) -> bytes:

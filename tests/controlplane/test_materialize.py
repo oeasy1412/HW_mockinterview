@@ -1,4 +1,4 @@
-"""T8 材化单测：MinCutSolution 三支路 side 组合 → PlacementConfig 断言。"""
+"""材化单测：MinCutSolution 三支路 side 组合 → PlacementConfig 断言。"""
 
 from __future__ import annotations
 
@@ -27,8 +27,8 @@ def test_materialize_all_server_l0():
     env = _materialize("server", "server", "server", bw=10.0)
     cand = env.patches[-1] if env.patches else None
     # bw=10 > 8 → L0：pose server c2
-    # solve 说 server → placement 保持 L0 无 diff → 无 patch；直接断言 placement 不变
-    assert cand is None or cand.assignments["pose"].side == "server"
+    # solve 说 server → placement 保持 L0 无 diff → 无 patch；空转必须零下发
+    assert cand is None
 
 
 def test_materialize_bw_band_drives_pose_tier():
@@ -80,7 +80,7 @@ def test_materialize_l3_all_local():
     assert p.assignments["pose"].params == {"fps": 30, "preset": "640x480"}
     assert p.assignments["asr"].side == "client"
     assert p.assignments["asr"].tier == "zipformer-zh-14M-int8"  # C1
-    assert p.assignments["score"].side == "client" and p.assignments["score"].tier == "rubric"
+    assert p.assignments["score"].side == "client" and p.assignments["score"].tier == "laya-322M"
     assert p.tier == "L3"
 
 
@@ -91,12 +91,12 @@ def test_materialize_pose_client_c1_band():
     env.fsm.pending_eval = "EV_PERIODIC"
     env.fsm._enter("EVALUATING", "EV_PERIODIC")
     env.fsm.step()
-    if env.patches:  # 与 L0 现状必有 diff
-        p = env.patches[-1]
-        assert p.assignments["pose"].tier == "c1"
-        assert p.assignments["pose"].side == "client"
-        assert p.assignments["pose"].params["fps"] == 30
-        assert p.assignments["asr"].side == "server"
+    assert len(env.patches) == 1  # 与 L0 现状必有 diff
+    p = env.patches[-1]
+    assert p.assignments["pose"].tier == "c1"
+    assert p.assignments["pose"].side == "client"
+    assert p.assignments["pose"].params["fps"] == 30
+    assert p.assignments["asr"].side == "server"
 
 
 def test_materialize_reason_carries_eval_event():

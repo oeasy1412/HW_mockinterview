@@ -1,4 +1,4 @@
-"""本地评分后端工厂（DP-W3）：按 tier 分派 LayaScorer / RuleBackend，ScoreBackend 同签名。"""
+"""本地评分后端工厂：按 tier 分派 LayaScorer / RuleBackend，ScoreBackend 同签名。"""
 
 from __future__ import annotations
 
@@ -13,13 +13,7 @@ DEFAULT_RUBRIC_FILE = Path("configs") / "rubrics" / "civil_v1.json"
 
 
 class LocalScoreBackend:
-    """tier 分派的本地评分后端。
-
-    - tier="laya-322M" → LayaScorer（构造期冷加载 ~9s；rubrics 缺省取 repo rubric JSON）
-    - tier="rubric"    → RuleBackend（关键词，确定性）
-
-    score/reset/warmup 透传内层引擎；sentence_id 恒 0，由 SentenceDispatcher 盖章。
-    """
+    """tier 分派的本地评分后端：laya-322M→LayaScorer（冷加载 ~9s）/ rubric→RuleBackend（确定性）；score/reset/warmup 透传，sentence_id 恒 0 由 dispatcher 盖章。"""
 
     def __init__(
         self,

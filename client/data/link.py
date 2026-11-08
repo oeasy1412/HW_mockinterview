@@ -1,12 +1,5 @@
-"""DataPlaneLink —— client 侧 :9000 数据面链路（02 计划 DP-2）。
-
-单条 WS 全双工；出站三队列 + 加权 drain + 令牌桶（§3.5/§3.7）：
-  audio 全排空 → probe ≤8 → bulk（pose 帧/关键点/评分/控制）≤8
-丢包策略：AUDIO 不丢（>64 块丢最旧记 fault）、PROBE 丢新（上限16）、
-pose 帧类丢旧留新深度 2、SCORE_SUBMIT/SESSION/SYNC 不丢（上限 32）。
-重连指数退避 1..30s；重连成功重发 SESSION_OPEN（flags bit0=1）。
-所有 send 同步非阻塞（内部队列 + 专用 loop 线程）；音频 Opus 组包在 link 层（§4）。
-"""
+"""DataPlaneLink —— client 侧 :9000 数据面链路：单条 WS 全双工，出站三队列加权 drain（audio 全排空→probe≤8→bulk≤8）+ 令牌桶限速。
+丢包策略：AUDIO 不丢（丢块=ASR 缺词）、PROBE 丢新、pose 帧丢旧留新；重连指数退避 1..30s 并重发 SESSION_OPEN；send 全部同步非阻塞。"""
 
 from __future__ import annotations
 
@@ -162,10 +155,7 @@ class DataPlaneLink:
 
     def send_audio_up(self, ref: int, pcm_s16le: bytes, *, vad: str, pcm_ms: int = 100,
                       epoch: int | None = None, eos: bool = False) -> bool:
-        """AUDIO_UP/EOS：opus-24k 在 link 层编码组包（5×20ms 合并发送）；pcm-256k 直通。
-
-        eos=True：冲刷编码器残段（正常 100ms 对齐无残段），先发尾包（vad=tail）再发 EOS。
-        """
+        """AUDIO_UP/EOS：opus-24k 在 link 层编码组包（5×20ms 合并发送）、pcm-256k 直通；eos=True 冲刷残段先发尾包再发 EOS。"""
         if eos:
             packets: list[bytes] = []
             if self.audio_codec.startswith("opus") and self._opus_enc is not None:

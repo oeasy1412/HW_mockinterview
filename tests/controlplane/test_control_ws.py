@@ -1,4 +1,4 @@
-"""T4 单测：HeartbeatTracker 配对、ControlWS client/console 双角色、命令中继、快照推送。"""
+"""控制面 WS 单测：HeartbeatTracker 配对、ControlWS client/console 双角色、命令中继、快照推送。"""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from common.util.clock import MonoClock
 from server.controlplane import ControlWS, HeartbeatTracker
 from server.telemetry_sink import TelemetryHub
 
-PORT = 19310
+PORT = 19600
 
 
 class _Clock:
@@ -72,7 +72,7 @@ async def test_client_hello_ping_pong_cycle() -> None:
         # client 也可主动 ping server → 回显 pong
         await ws.send(json.dumps({"t": "ping", "seq": 77, "ts": 42.0}))
         pong = json.loads(await asyncio.wait_for(ws.recv(), 2))
-        # §6 登记（P0-B）：回显语义已废——pong 携 server 单调钟（注入 _Clock 值）
+        # 回显语义已废——pong 携 server 单调钟（注入 _Clock 值）
         assert pong["t"] == "pong" and pong["seq"] == 77
         assert pong["ts"] == pytest.approx(10_000.0)
     await asyncio.sleep(0.1)
@@ -110,6 +110,14 @@ async def test_console_force_tier_relayed_to_client() -> None:
             assert resp == {"resp": "ok", "req_id": "c1", "payload": {"relayed": True}}
             await asyncio.sleep(0.15)
             assert any(m.get("cmd") == "FORCE_TIER" and m.get("req_id") == "c1"
+                       for m in relayed)
+            # NEXT_QUESTION 同走中继（题库轮换）
+            await console_ws.send(json.dumps({"cmd": "NEXT_QUESTION", "req_id": "c2",
+                                              "payload": {}}))
+            resp = json.loads(await asyncio.wait_for(console_ws.recv(), 2))
+            assert resp == {"resp": "ok", "req_id": "c2", "payload": {"relayed": True}}
+            await asyncio.sleep(0.15)
+            assert any(m.get("cmd") == "NEXT_QUESTION" and m.get("req_id") == "c2"
                        for m in relayed)
             # 未知命令 → nack unknown_cmd
             await console_ws.send(json.dumps({"cmd": "NOPE", "req_id": "c9"}))
@@ -261,7 +269,7 @@ class _StubClient:
 
 
 async def test_ping_loop_reaps_stale_pings_and_counts_miss() -> None:
-    """B2-10 接线验收：ping_loop 每拍清超龄 pending → on_pong_miss 生效，
+    """接线验收：ping_loop 每拍清超龄 pending → on_pong_miss 生效，
     build_snapshot miss_streak 真实增长（此前 on_pong_miss 只有测试直调）。"""
     clock = _Clock()
     ctrl = ControlWS(clock=clock)
@@ -269,21 +277,27 @@ async def test_ping_loop_reaps_stale_pings_and_counts_miss() -> None:
     ctrl._client = stub
     task = asyncio.create_task(ctrl.ping_loop())
     try:
-        await asyncio.sleep(1.2)  # beat 1：发 ping seq=1
-        assert [m.get("seq") for m in stub.sent if m.get("t") == "ping"] == [1]
+        # 事件等待替代固定 sleep：容忍 1s 节拍在高负载下迟到，避免偶红
+        async def _wait_until(pred, timeout=5.0):
+            deadline = asyncio.get_running_loop().time() + timeout
+            while not pred():
+                assert asyncio.get_running_loop().time() < deadline, "等待 ping_loop 超时"
+                await asyncio.sleep(0.02)
+
+        pings = lambda: [m.get("seq") for m in stub.sent if m.get("t") == "ping"]
+        await _wait_until(lambda: pings() == [1])  # beat 1：发 ping seq=1
         assert ctrl.tracker.miss_streak == 0
         clock.ms += 3500  # seq=1 无 pong 超龄（>3s 阈值）
-        await asyncio.sleep(1.2)  # beat 2：reap → miss++，随后发 ping seq=2
-        assert ctrl.tracker.miss_streak == 1
+        await _wait_until(lambda: ctrl.tracker.miss_streak == 1)  # beat 2：reap → miss++
+        await _wait_until(lambda: pings() == [1, 2])  # 随后发 ping seq=2
         assert ctrl.build_snapshot()["miss_streak"] == 1
-        assert [m.get("seq") for m in stub.sent if m.get("t") == "ping"] == [1, 2]
         assert ctrl.tracker._pending == {2: clock.ms}  # 过期项已清（无界增长顺治）
     finally:
         task.cancel()
 
 
 async def test_bad_placement_injects_exec_fail_and_logs(caplog) -> None:
-    """B2-14 验收：坏 placement（必败 sink）→ hub 出现 exec.fail（带异常摘要）
+    """验收：坏 placement（必败 sink）→ hub 出现 exec.fail（带异常摘要）
     且 caplog 有 exception 记录——不再静默无操作。"""
     ctrl = ControlWS(clock=_Clock())
     hub = TelemetryHub()

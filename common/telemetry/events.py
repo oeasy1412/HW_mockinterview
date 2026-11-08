@@ -1,13 +1,4 @@
-"""遥测事件构造与采样聚合原语（03 计划 §2.2）。
-
-线模型 TelemetryEvent 属 common.schema.telemetry（PlanContracts 冻结）；本模块只提供
-make_event / Ewma / RateWindow，纯函数无 IO。
-
-kind 适配（schema 冻结的既成约束）：schema kind 正则只放行 11 个固定 kind + `fault.*`
-开放前缀，而计划 §7.1 的控制台审计 kind（decider.state/exec.ack/cmd.received 等）不在
-其中。WIRE_KIND_ALIASES 把计划 kind 映射为合法线上 kind（fault.<snake>），make_event
-对外仍接受计划名——消费端（控制台日志路由）按 fault.* 别名路由（无反向还原表）。
-"""
+"""遥测事件构造与采样聚合原语（make_event/Ewma/RateWindow，纯函数无 IO）；线模型在 common.schema.telemetry（冻结）。"""
 
 from __future__ import annotations
 
@@ -16,7 +7,7 @@ from typing import Any
 from common.schema.telemetry import TelemetryEvent
 from common.util.clock import MonoClock
 
-# 计划 §7.1 kind → schema 合法线上 kind（fault.* 开放前缀是冻结 schema 留的唯一扩展位）
+# 控制台审计 kind → schema 合法线上 kind（fault.* 开放前缀是冻结 schema 留的唯一扩展位）
 WIRE_KIND_ALIASES: dict[str, str] = {
     "decider.state": "fault.decider_state",
     "decider.event": "fault.decider_event",
@@ -24,11 +15,12 @@ WIRE_KIND_ALIASES: dict[str, str] = {
     "exec.ack.timeout": "fault.exec_ack_timeout",
     "exec.fail": "fault.exec_fail",
     "cmd.received": "fault.cmd_received",
+    "decision.snapshot": "fault.decision_snapshot",  # 决策快照（5s 一条）：档位+原因+输入信号
 }
 
 
 def wire_kind(kind: str) -> str:
-    """计划 kind → 线上 kind；不在注册表/别名表 → ValueError（T1 验收④）。"""
+    """审计 kind → 线上 kind；不在注册表/别名表 → ValueError。"""
     k = WIRE_KIND_ALIASES.get(kind, kind)
     if not TelemetryEvent.is_valid_kind(k):
         raise ValueError(f"unknown telemetry kind: {kind!r}")
@@ -45,10 +37,7 @@ def make_event(
     session_id: str | None = None,
     clock: MonoClock,
 ) -> TelemetryEvent:
-    """统一构造：附单调 ts_ms 与墙钟 wall_ts_ms；kind 经别名表映射后按 schema 校验。
-    clock 必填（B2-03②）：缺省曾退化为裸 perf_counter×1000，与 MonoClock 原点
-    不同，汇聚侧按新鲜度过滤会误判——潜伏错误提前到构造期 TypeError。
-    """
+    """统一构造：kind 经别名表映射；clock 必填（缺省裸 perf_counter 与 MonoClock 原点不一致曾致汇聚误判）。"""
     return TelemetryEvent(
         seq=seq,
         ts_ms=clock.now_ms(),
@@ -83,8 +72,7 @@ class Ewma:
 
 
 class RateWindow:
-    """滑窗计数与分位：window_s 给定则按时间滑窗（fps=1s 滑窗），否则按 cap 截断
-    （asr P95=最近 20 句）。push(x, t_s)；count()；quantile(q) 最近秩法。"""
+    """滑窗计数与分位：给定 window_s 按时间滑窗（fps），否则按 cap 截断（asr P95=最近 20 句）。"""
 
     def __init__(self, window_s: float | None = None, cap: int = 20) -> None:
         if cap <= 0:

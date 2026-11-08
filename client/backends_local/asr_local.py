@@ -1,20 +1,17 @@
 """本地 ASR 后端：AsrEngine 的 client 侧装配（tier → models 目录解析）。
-
-server 侧（asr_host）直接用 common/engines 的 AsrEngine；client 侧经本类
-锚定仓库内模型目录，BranchRouter 以 ASRBackend Protocol 同签名 interchangeable。
-单线程使用（口径同 AsrEngine）：只在 BranchRouter 音频线程内调用。
-"""
+单线程口径：只在 BranchRouter 音频线程内调用；与远端桩经 ASRBackend Protocol interchangeable。"""
 
 from __future__ import annotations
 
 from common.engines.asr_engine import AsrEngine
 from common.util.config import resolve_repo_path
 
-#: asr tier → 仓库内模型目录（models/asr_*，DP-0 布局）。
+#: asr tier → 仓库内模型目录（models/asr_*）。
 #: 部署配置，非协议真相：合法档位串目录单点 = common.schema.placement.ASR_TIER。
 TIER_MODELS_DIR: dict[str, str] = {
     "paraformer-large-int8": "models/asr_paraformer",
     "zipformer-zh-14M-int8": "models/asr_zipformer14m",
+    "sensevoice-small-int8": "models/asr_sensevoice",
 }
 
 

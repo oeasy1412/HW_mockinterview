@@ -1,13 +1,13 @@
-"""控制台演示装配（验收③）：8000 静态页 + /api/snapshot + /healthz；9300/9301 假遥测流。
+"""控制台演示装配（验收③）：8300 静态页 + /api/snapshot + /healthz；9300/9301 假遥测流。
 
 独立于兄弟 Gateway（联调前的最小自足装配）：
 - :9301 = TelemetryHub 入向 + console 订阅扇出（telemetry_handler）
 - :9300 = ControlWS（demo 假 client：FORCE_TIER 就地改状态 + 发决策/patch/ack 事件）
-- :8000 = stdlib console（server/console_api，ThreadingHTTPServer）：console/ 静态 +
-  /api/snapshot + /healthz（B2-13②：环境无 fastapi，原 "FastAPI" 口径已腐烂）
+- :8300 = stdlib console（server/console_api，ThreadingHTTPServer）：console/ 静态 +
+  /api/snapshot + /healthz（环境无 Web 框架，控制台一直是标准库实现）
 
 启动：D:/mockinterview/.venv/Scripts/python.exe -m tools.demo_server
-（B2-13①：自 server/controlplane/ 挪出——D6/OQ2 禁止 server 包 import client，
+（自 server/controlplane/ 挪出到 tools/：server 包禁止 import client，
 tools/ 属中立地皮；下方 _tier_assignments 为 client/control/rule_shell 同款本地化，
 真相源仍是 rule_shell，改动须两处同步。）
 """
@@ -62,7 +62,7 @@ T0 = time.time()
 _state = {
     "state": "STABLE", "tier": "L0", "epoch": 40,
     "assignments": {b: a.model_dump() for b, a in _tier_assignments("L0").items()},
-    # B2-13③：阈值读 Thresholds()（client [control] 真相），不再硬编码副本
+    # 阈值读 Thresholds()（client [control] 真相），不再硬编码副本
     "thresholds": Thresholds().model_dump(),
 }
 
@@ -111,7 +111,7 @@ async def fake_telemetry(hub: TelemetryHub, prober: BWProber) -> None:
         await asyncio.sleep(1.0)
 
 
-async def demo_console_commands(ctrl: ControlWS, hub: TelemetryHub) -> None:
+async def demo_console_commands(ctrl: ControlWS, hub: TelemetryHub, prober: BWProber) -> None:
     """:9300 relay 的 demo 假 client：FORCE_TIER/INJECT 就地生效并回 resp + 决策事件流。"""
     seq = [5000]
 
@@ -135,7 +135,7 @@ async def demo_console_commands(ctrl: ControlWS, hub: TelemetryHub) -> None:
             applied = random.randint(120, 400)
             _state["tier"] = tier
             _state["epoch"] += 1
-            _state["assignments"] = {b: a.model_dump() for b, a in tier_assignments(tier).items()}
+            _state["assignments"] = {b: a.model_dump() for b, a in _tier_assignments(tier).items()}
             _state["state"] = "COOLDOWN"
             ev("fault.decider_state", {"from": "SWITCHING", "to": "COOLDOWN", "reason": "EV_FORCE"})
             ev("placement.changed", {"ok": True, "epoch": _state["epoch"],
@@ -197,15 +197,15 @@ async def main() -> None:
     asyncio.create_task(ctrl.ping_loop())
     asyncio.create_task(ctrl.snapshot_loop())
     asyncio.create_task(fake_telemetry(hub, prober))
-    asyncio.create_task(demo_console_commands(ctrl, hub))
+    asyncio.create_task(demo_console_commands(ctrl, hub, prober))
 
     def healthz():
         s = snapshot_provider()
         return {"status": "ok", "uptime_s": s["uptime_s"], "epoch": s["epoch"],
                 "tier": s["tier"], "state": s["state"], "client_connected": True}
 
-    http_srv = start_console_http(snapshot_provider, healthz_fn=healthz, port=8000)
-    print("demo console: http://127.0.0.1:8000/  (9300/9301 fake streams running)")
+    http_srv = start_console_http(snapshot_provider, healthz_fn=healthz, port=8300)
+    print("demo console: http://127.0.0.1:8300/  (9300/9301 fake streams running)")
     try:
         await asyncio.Event().wait()
     finally:

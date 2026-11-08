@@ -1,8 +1,5 @@
-"""T8 单测：§4.2 转移表 24 行参数化全覆盖 + 材化 + 配置段。
-
-驱动模式：每行构造（当前态, 注入事件/ACK/命令, guard 值）→ step()/on_* → 断言下一态与
-动作副作用（patch epoch/reason、冷却置位、applied_ms 记录、suppress）。
-"""
+"""决策器状态机单测：完整转移表 24 行参数化全覆盖 + 材化 + 配置段。
+驱动模式：每行（当前态, 注入事件/ACK/命令, guard 值）→ step()/on_* → 断言下一态与动作副作用。"""
 
 from __future__ import annotations
 
@@ -154,7 +151,7 @@ class _Env:
 
 
 def _to_evaluating(env: _Env, reason="EV_BW_DOWN"):
-    """驱动进入 EVALUATING（模拟转移 #1 已发生）。"""
+    """驱动进入 EVALUATING（模拟规则上升沿事件已入队）。"""
     env.fsm.pending_eval = reason
     env.fsm._enter("EVALUATING", reason)
 
@@ -212,6 +209,18 @@ def test_row6_evaluating_diff_no_cooldown_to_switching():
     assert env.fsm.state == "SWITCHING"
     assert len(env.patches) == 1 and env.patches[0].epoch == 1
     assert env.fsm.patch["branches"] == ["pose"]
+
+
+def test_patch_reason_strips_branch_suffix_from_dev_events():
+    """回归踩坑：DEV 事件带分支后缀进 patch 须剥后缀取基名——曾因 Reason('EV_DEV_RECOVER:pose') 枚举化 ValueError 炸掉 FSM 线程、决策永久卡死。"""
+    for ev, want in (("EV_DEV_RECOVER:pose", Reason.EV_DEV_RECOVER),
+                     ("EV_DEV_OVERLOAD:asr", Reason.EV_DEV_OVERLOAD)):
+        env = _Env(solve=lambda s: _sol(pose="client"))
+        _to_evaluating(env, reason=ev)
+        env.fsm.step()  # 修复前：此处抛 ValueError
+        assert env.fsm.state == "SWITCHING"
+        assert len(env.patches) == 1
+        assert env.patches[0].reason is want
 
 
 def test_row7_evaluating_diff_cooldown_suppressed():
@@ -315,8 +324,8 @@ def test_row16_cooldown_all_expired_to_stable():
     env.fsm.step()
     env.fsm.on_ack({"epoch": 1, "ok": True, "applied_ms": 100.0})
     assert env.fsm.state == "COOLDOWN"
-    env.clock.ms += 10_001.0
-    env.fsm.periodic_last_ms = env.clock.ms  # 抑制周期评估，专测冷却到期（转移 #16/#17）
+    env.clock.ms += 30_001.0
+    env.fsm.periodic_last_ms = env.clock.ms  # 抑制周期评估，专测冷却到期
     env.fsm.step()
     assert env.fsm.state == "STABLE"
     assert env.fsm.cooldowns == {}
@@ -329,7 +338,7 @@ def test_row17_cooldown_partial_stays():
     env.fsm.on_ack({"epoch": 1, "ok": True, "applied_ms": 100.0})
     env.fsm.cooldowns["asr"] = env.clock.ms + 999_999.0  # 人为拉长一支
     env.clock.ms += 10_001.0
-    env.fsm.periodic_last_ms = env.clock.ms  # 抑制周期评估，专测冷却到期（转移 #16/#17）
+    env.fsm.periodic_last_ms = env.clock.ms  # 抑制周期评估，专测冷却到期
     env.fsm.step()
     assert env.fsm.state == "COOLDOWN"  # 仍有冷却中
 
@@ -417,12 +426,12 @@ def test_recovery_eval_bypasses_cooldown_once():
     env.fsm._enter("EVALUATING", "EV_PERIODIC")
     env.fsm.solve = lambda s: _sol(pose="server")
     env.fsm.step()
-    assert env.fsm.state == "STABLE"  # 被长冷却压制（转移 #7）
+    assert env.fsm.state == "STABLE"  # 变更支路仍在长冷却 → 评估被压制
 
 
 def test_force_tier_ttl_expiry_triggers_evaluating():
     env = _Env()
-    env.fsm.on_command("FORCE_TIER", {"tier": "L2", "ttl_s": 5.0})  # D5
+    env.fsm.on_command("FORCE_TIER", {"tier": "L2", "ttl_s": 5.0})  # 带 ttl 的强制档
     assert env.fsm.state == "SWITCHING"
     assert env.fsm.forced_until_ms == 5000.0
     env.fsm.on_ack({"epoch": 1, "ok": True, "applied_ms": 80.0})
@@ -456,7 +465,7 @@ def test_valve_applied_syncs_epoch_high_band():
                                     "pose": Assignment(side="client", tier="c0",
                                                        params={"fps": 30, "preset": "640x480"}),
                                     "asr": Assignment(side="client", tier="zipformer-zh-14M-int8"),
-                                    "score": Assignment(side="client", tier="rubric")},
+                                    "score": Assignment(side="client", tier="laya-322M")},
                                 reason=Reason.EV_FAILBACK, origin_ts_ms=0.0)
     env.fsm.on_valve_applied(valve_cfg)
     assert env.fsm.epoch == 0x8000_0001
@@ -466,8 +475,8 @@ def test_valve_applied_syncs_epoch_high_band():
     env.hub.set_alive()
     env.fsm.step()
     env.fsm.step()
-    if env.patches:
-        assert env.fsm.epoch >= 0x8000_0002
+    assert len(env.patches) == 1
+    assert env.fsm.epoch == 0x8000_0002
 
 
 def test_describe_shape():

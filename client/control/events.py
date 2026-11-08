@@ -1,11 +1,5 @@
-"""EventRules — 事件规则引擎（T7）：阈值 × 持续窗 × 上升沿，恢复对同表（§4.1）。
-
-- 迟滞边界按 D4 裁决定案：L0↔L1 降<6.5 / 升>8；L1↔L2 1.2/4（定稿）；L2↔L3 0.15/0.5。
-- 每条规则维护 held_since（连续成立起点）+ latch（已触发）：成立满持续窗触发一次并
-  置 latch；条件失效即复位（rising edge）。EV_BACKLOG 恢复（<1 帧持 5s）仅复位 latch。
-- 同 tick 多事件按 PRIORITY 出队，余者留 pending（§4.1 优先级序）。
-- restrictions()：DEV 过载限制位（rule_shell 仲裁与 FSM 共享）。
-"""
+"""EventRules — 事件规则引擎：阈值 × 持续窗 × 上升沿，恢复对同表。
+每规则 held_since+latch（成立满窗触发一次，条件失效复位）；同 tick 多事件按 PRIORITY 出队余者 pending；restrictions() 为 rule_shell 仲裁与 FSM 共享的过载限制位。"""
 
 from __future__ import annotations
 
@@ -16,14 +10,14 @@ from pydantic import BaseModel
 
 
 class Thresholds(BaseModel):
-    """[controlplane.thresholds] 直映射；「待校准」由 Part B 回填，定稿值不得擅改。"""
+    """[control.thresholds] 直映射（client toml）；「待校准」阈值由实验回填，定稿值不得擅改。"""
 
     rtt_up_ms: float = 200.0            # 待校准
     rtt_down_ms: float = 80.0
     rtt_hold_down_s: float = 5.0        # EV_RTT_UP 持续窗
     rtt_hold_up_s: float = 10.0         # EV_RTT_DOWN 持续窗
-    bw_l0_down: float = 6.5             # D4 定案（L0 实测 ≈5.5）
-    bw_l0_up: float = 8.0               # D4 定案
+    bw_l0_down: float = 6.5             # 定稿（L0 实测 ≈5.5）
+    bw_l0_up: float = 8.0               # 定稿
     bw_l1_down: float = 1.2             # 定稿
     bw_l1_up: float = 4.0               # 定稿
     bw_l2_down: float = 0.15            # 待校准
@@ -35,9 +29,9 @@ class Thresholds(BaseModel):
     backlog_recover_frames: int = 1
     backlog_recover_hold_s: float = 5.0
     fps_min: float = 18.0               # 待校准
-    fps_max: float = 26.0
-    fps_hold_down_s: float = 3.0
-    fps_hold_up_s: float = 10.0
+    fps_max: float = 22.0               # 恢复阈值：与 18 之间留足迟滞带，防 fps 边界抖动反复换模型
+    fps_hold_down_s: float = 10.0      # 降档持续窗
+    fps_hold_up_s: float = 30.0         # 升档持续窗：持续 30s 富余才升回
     rtf_max: float = 0.9
     rtf_p95_max: float = 1.0            # 立即触发（零持续窗）
     rtf_min: float = 0.5
@@ -120,7 +114,7 @@ class EventRules:
 
     def _bw_upper(self, tier: str) -> float | None:
         if tier == "L1":
-            return self._th.bw_l0_up   # >8 → L0（D4）
+            return self._th.bw_l0_up   # >8 → L0
         if tier == "L2":
             return self._th.bw_l1_up   # >4 → L1
         if tier == "L3":
@@ -203,7 +197,7 @@ class EventRules:
             if self._rules[f"EV_DEV_RECOVER:{b}"].latched:
                 if self._restrictions[b] is not None:
                     self._restrictions[b] = None
-                self._rules[f"EV_DEV_RECOVER:{b}"].latched = False  # 恢复位不保 latch
+                self._rules[f"EV_DEV_RECOVER:{b}"].reset()  # 恢复位不保 latch，清 held_since 防条件常态时反复触发
                 # 但恢复事件仍保留在 pending 里供 FSM 消费
 
     # ---- 出队 ----

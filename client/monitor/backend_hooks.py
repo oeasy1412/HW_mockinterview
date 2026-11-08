@@ -1,10 +1,5 @@
-"""MonitoredBackend — 后端监控包装（T6）：透传原签名 + 计时遥测。
-
-- pose: estimate 计时 → pose.infer_ms；Keypoints 输出 1s 滑窗计数 → pose.fps
-- asr:  transcribe 计时（pcm_ms 为 RTF 分母）→ asr.rtf {rtf_last, rtf_ewma, p95}
-- score: score 计时 → score.infer_ms {infer_ms, side}
-包装层不懂业务；warmup/reset 原样透传不计统计。
-"""
+"""MonitoredBackend — 后端监控包装（装饰器模式）：透传原签名 + 计时遥测（pose.infer_ms/fps、asr.rtf、score.infer_ms）。
+包装层不懂业务；warmup/reset 原样透传不计统计。"""
 
 from __future__ import annotations
 

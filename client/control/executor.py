@@ -1,8 +1,5 @@
-"""PlacementExecutor + SafetyValve + ControlLink（T10；client 进程执行半区）。
-
-执行器 = 控制面半区（协议/epoch 守卫/C1-C6 复检/ACK 计时/注入命令）；绝不直接触碰
-后端，一切切换经 router.apply。安全阀 = 3s 看门狗（不经决策器、不被冷却/命令阻塞）。
-"""
+"""PlacementExecutor + SafetyValve（client 进程执行半区）。
+执行器 = 控制面半区（协议/epoch 守卫/C1-C6 复检/ACK 计时/注入命令），绝不直接触碰后端、一切切换经 router.apply；安全阀 = 3s 看门狗，不经决策器、不被冷却/命令阻塞。"""
 
 from __future__ import annotations
 
@@ -20,9 +17,7 @@ from client.control.rule_shell import validate_only
 
 
 def ack_to_fsm(raw: dict) -> dict:
-    """执行器信封 {resp, epoch, payload:{ok, applied_ms, detail, err}} → FSM 扁平
-    {epoch, ok, applied_ms, detail, error}（B2-06③：翻译层唯一实现）。
-    wire 信封形状不变——control_link 发送路径原样转发执行器信封，不受影响。"""
+    """执行器信封 → FSM 扁平 {epoch, ok, applied_ms, detail, error}（信封翻译唯一实现；wire 信封形状不变，control_link 发送路径不受影响）。"""
     payload = raw.get("payload", {}) or {}
     return {"epoch": raw.get("epoch", -1),
             "ok": bool(payload.get("ok", raw.get("resp") == "ack")),
@@ -51,13 +46,15 @@ class PlacementExecutor:
         self.epoch: int = 0
         self.placement: PlacementConfig | None = None
         self._last_ack: dict | None = None
-        self._offset_ms: float | None = None  # server 钟 − client 钟（健康度，F1）
+        self._offset_ms: float | None = None  # server 钟 − client 钟（健康度观测）
         self._ttl_task: asyncio.Task | None = None
-        # 安全阀生效后回调（F2：FSM epoch/placement 同步的唯一接线点；app 装配
-        # on_valve_applied=fsm.on_valve_applied；None=未装配，行为同旧版脱同步）
+        # 安全阀生效后回调（FSM epoch/placement 同步的唯一接线点；app 装配
+        # on_valve_applied=fsm.on_valve_applied；None=未装配，阀后不回调）
         self.on_valve_applied: Callable[[PlacementConfig], None] | None = None
+        # NEXT_QUESTION 落地回调（题库轮换：app 装配注入；None=未装配 → nack）
+        self.next_question_handler: Callable[[dict], dict] | None = None
         self.hello_provider = hello_provider or (lambda: {})
-        # DEV 过载限制位来源（B2-06④：装配期参数化，禁 monkey-patch；None=内建全-None）
+        # DEV 过载限制位来源（装配期参数化，不走 monkey-patch；None=内建全-None）
         self._restrictions_provider = restrictions_provider
 
     # ---- epoch/placement 初始化（首连 hello 采纳） ----
@@ -68,10 +65,10 @@ class PlacementExecutor:
 
     def set_offset(self, offset_ms: float) -> None:
         """钟差健康度：offset = server 单调钟 − client 单调钟（中位样本，含单向
-        上行传输偏差）；仅作观测/对账口径，不参与 applied_ms 计算（F1）。"""
+        上行传输偏差）；仅作观测/对账口径，不参与 applied_ms 计算。"""
         self._offset_ms = float(offset_ms)
 
-    # ---- SET_PLACEMENT 入口（§6.1 六步） ----
+    # ---- SET_PLACEMENT 入口（六步：epoch 守卫→合并→复检→应用→计时→ack） ----
 
     def on_set_placement(self, msg: dict) -> dict:
         epoch = int(msg["epoch"])
@@ -103,7 +100,7 @@ class PlacementExecutor:
         # 3) epoch 采纳
         self.epoch = epoch
         # 4) router.apply（阻塞至三支路原语完成）；placement 真相 = router 生效态
-        # （02-client P0-2：回滚/失败时 router 保留旧档，executor 不得抢记未生效 merged）
+        # （回滚/失败时 router 保留旧档，executor 不得抢记未生效 merged）
         ack = self._router.apply(merged)
         if getattr(ack, "ok", True):
             self.placement = merged
@@ -114,7 +111,7 @@ class PlacementExecutor:
             detail_fb["effective_epoch"] = int(eff.epoch)
             detail_fb["effective_tier"] = eff.tier
             ack.detail = detail_fb
-        # 5) applied_ms = done − origin 同钟基直减（F1：生产所有 patch 的 origin_ts_ms
+        # 5) applied_ms = done − origin 同钟基直减（生产所有 patch 的 origin_ts_ms
         # 均为 client mono（decider._mk_placement），offset 不掺入计算，仅作健康度）
         applied: float | None = None
         vals = [float(v) for v in (getattr(ack, "applied_ms", {}) or {}).values()
@@ -156,7 +153,8 @@ class PlacementExecutor:
                                tier=cur.tier if cur else None)
 
     def _snapshot_stub(self):
-        """executor 复检用最小快照（真实装配注入 SignalHub.snapshot）。"""
+        """复检用开放快照（bw=99）：生产装配有意保留 stub——回环短突发喂带宽预算会
+        nack 风暴（见 app.py 装配缝说明），决策器仍用真实 hub 快照。"""
         from common.costmodel.solver import BranchLoad, MonitorSnapshot
         return MonitorSnapshot(rtt_ewma_ms=0.0, bw_ewma_mbps=99.0, backlog_bytes=0,
                                branch={"pose": BranchLoad(L_local_ms=0.0, L_remote_ms=0.0),
@@ -180,7 +178,7 @@ class PlacementExecutor:
             self._last_ack = out
         return out
 
-    # ---- INJECT_WEAK_NET（唯一合法的限速执行点；D7：WeakNetShaper.set_profile/clear） ----
+    # ---- INJECT_WEAK_NET（唯一合法的限速执行点：WeakNetShaper.set_profile/clear） ----
 
     def on_inject_weak_net(self, payload: dict) -> dict:
         if self._shaper is None:
@@ -204,16 +202,24 @@ class PlacementExecutor:
         self._tel.emit("fault.inject", {"rate_mbps": rate, "ttl_s": ttl_s})
         return out
 
+    # ---- NEXT_QUESTION（题库轮换：出题与评分共用一个"当前题"游标） ----
+
+    def on_next_question(self, payload: dict) -> dict:
+        if self.next_question_handler is None:
+            return {"resp": "nack", "payload": {"err": "next_question 未装配"}}
+        try:
+            return {"resp": "ack", "payload": self.next_question_handler(payload)}
+        except Exception as e:  # noqa: BLE001
+            return {"resp": "nack", "payload": {"err": f"{type(e).__name__}: {e}"}}
+
     async def _ttl_expire(self, ttl_s: float) -> None:
         await asyncio.sleep(ttl_s)
         self._shaper.clear()
 
-    # ---- 安全阀触发动作（§5；不需要网络，不经决策器） ----
+    # ---- 安全阀触发动作（不需要网络，不经决策器） ----
 
     def trip_safety_valve(self) -> dict:
-        """F3/F4：生效真相 = router.fail_l3 的返回与 router.placement（executor 不再
-        自算 epoch/cfg 双源）；ok 随 ack 真值，失败补 exec.fail 遥测；ok 时经
-        on_valve_applied 把 epoch/placement 同步给 FSM（P0-A 接线点）。"""
+        """生效真相 = router.fail_l3 返回与 router.placement（executor 不自算双源）；ok 时经 on_valve_applied 同步给 FSM。"""
         ack = self._router.fail_l3(origin_ts_ms=self._clock.now_ms())
         cfg = self._router.placement
         self.epoch = cfg.epoch
@@ -271,19 +277,26 @@ class SafetyValve:
         return self._trip_count
 
     def check(self) -> bool:
-        """单步检查（测试与 watchdog 共用）；触发返回 True。"""
-        if self._degraded or self._last_rx_ms is None:
-            return False
-        if self._clock.now_ms() - self._last_rx_ms > self._timeout_s * 1000.0:
+        """单步检查（测试与 watchdog 共用）；触发返回 True（同步执行 trip）。"""
+        if self._should_trip():
             self._degraded = True
             self._exec.trip_safety_valve()
             self._trip_count += 1
             return True
         return False
 
+    def _should_trip(self) -> bool:
+        """超时未收到 ping 且未降级 → 应触发。"""
+        return not self._degraded and self._last_rx_ms is not None \
+            and self._clock.now_ms() - self._last_rx_ms > self._timeout_s * 1000.0
+
     async def _watch(self) -> None:
         while True:
-            self.check()
+            if self._should_trip():
+                # trip_safety_valve→fail_l3 为纯阻塞调用（最长 ~800ms），挪工作线程防钉死主 loop
+                self._degraded = True
+                await asyncio.to_thread(self._exec.trip_safety_valve)
+                self._trip_count += 1
             await asyncio.sleep(self._tick_ms / 1000.0)
 
     def start(self) -> None:

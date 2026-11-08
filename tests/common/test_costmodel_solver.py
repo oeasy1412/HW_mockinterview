@@ -1,4 +1,4 @@
-"""T6 验收：手算用例 A/B/C（不依赖种子文件，内联 TOML）+ c_ij 边界。"""
+"""手算用例 A/B/C（不依赖种子文件，内联 TOML）+ c_ij 边界。"""
 
 from __future__ import annotations
 

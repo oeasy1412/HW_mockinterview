@@ -1,4 +1,4 @@
-"""DP-1 验收：信封逐字段往返、坏帧 FrameError、未知 type 跳帧、meta 必填校验、0x20 组包。"""
+"""信封逐字段往返、坏帧 FrameError、未知 type 跳帧、meta 必填校验、0x20 组包。"""
 
 from __future__ import annotations
 
@@ -47,7 +47,7 @@ def test_envelope_roundtrip() -> None:
 
 
 def test_envelope_header_layout_frozen() -> None:
-    """32B 头字段偏移冻结（§3.2 表格逐字节对齐）。"""
+    """32B 头字段偏移冻结（逐字节对齐）。"""
     buf = pack_envelope(0x20, session_id=0x2A, ref=0x11, seq=0x3F1, ts_ms=8.0,
                         meta={"k": "v"}, payload=b"xyz")
     assert buf[0] == 1 and buf[1] == 0x20 and buf[2] == 0 and buf[3] == 0

@@ -1,7 +1,4 @@
-"""Opus 编解码（PyAV 选型，§T5：wheel 自带 FFmpeg DLL 免手工放置；回退 opuslib 见计划）。
-
-16k mono s16le PCM ↔ Opus 24kbps，20ms/包。
-"""
+"""Opus 编解码（PyAV 选型：wheel 自带 FFmpeg DLL 免手工放置；回退 opuslib）。16k mono s16le ↔ Opus 24kbps，20ms/包。"""
 
 from __future__ import annotations
 
@@ -16,8 +13,7 @@ OPUS_ANCHOR = {"bps": 24000, "bytes_per_s": 3000.0, "bytes_per_frame20ms": 60.0}
 
 
 class OpusEncoder:
-    """s16le PCM → Opus 包序列。libopus 只收 fltp：手动 s16→fltp（免 resampler 状态）。
-    非 20ms 整数倍的残段缓存到 _pending，flush 时零填充补齐。"""
+    """s16le PCM → Opus 包：libopus 只收 fltp（手动 s16→fltp 免 resampler 状态）；非 20ms 残段缓存待 flush。"""
 
     def __init__(self, sample_rate: int = 16000, bitrate_bps: int = 24000, frame_ms: int = 20) -> None:
         self._sample_rate = sample_rate
@@ -33,8 +29,7 @@ class OpusEncoder:
         self._flushed = False
 
     def encode(self, pcm_s16le: bytes) -> list[bytes]:
-        """追加输入并按 20ms 对齐切片编码 → Opus 包序列（20ms/包 ≈60B@24kbps）。
-        flush 之后再 encode → CodecError（编码器已关闭）。"""
+        """按 20ms 对齐切片编码 → Opus 包（≈60B/包@24kbps）；flush 后再 encode → CodecError。"""
         if self._flushed:
             raise CodecError("OpusEncoder already flushed")
         self._pending.extend(pcm_s16le)

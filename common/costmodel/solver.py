@@ -1,4 +1,4 @@
-"""min-cut 建图与求解（ADR-C5 内核：纯延迟最优，不懂业务；迟滞/质量仲裁归 03 rule_shell）。"""
+"""min-cut 建图与求解（ADR-C5 内核：纯延迟最优，不懂业务；迟滞/质量仲裁归 client.rule_shell 外壳）。"""
 
 from __future__ import annotations
 
@@ -16,11 +16,7 @@ INF_COST = 1e9  # 未知/零带宽 → 跨端边代价视为无穷（安全侧�
 
 
 def c_ij_ms(n_bytes: float, bw_bps: float) -> float:
-    """C_ij = 8×bytes / BW × 1000（ms，串行传输时延/单元）。
-
-    bw_bps<=0（探测不可用/回环失真）→ 返回 INF_COST：带宽未知时禁止任何跨端分配，
-    min-cut 自然收敛到全本地（L3 安全形态），而不是让决策循环崩溃（联调实测修复）。
-    """
+    """C_ij = 8×bytes/BW×1000 ms；bw<=0 → INF_COST（带宽未知禁跨端，min-cut 收敛全本地 L3 安全形态）。"""
     if bw_bps <= 0:
         return INF_COST
     return 8.0 * n_bytes / bw_bps * 1000.0
@@ -33,7 +29,7 @@ class BranchLoad(BaseModel):
 
 
 class MonitorSnapshot(BaseModel):
-    """决策器监测输入（03 计划喂入；字段已与 PlanControl 对齐）。"""
+    """决策器监测输入（字段已与控制面线模型对齐）。"""
 
     rtt_ewma_ms: float = 0.0
     bw_ewma_mbps: float  # 数据面主动探测 EWMA
@@ -63,9 +59,7 @@ def build_branch_graph(
     R_ms: Mapping[str, float] | None = None,
     inf_cost: float = INF_COST,
 ) -> nx.DiGraph:
-    """定稿 §5.2.3 伪码直译：每节点 s→i 容量（forced_local|forbidden_remote→INF，否则 R_i）
-    与 i→t 容量（forced_remote|forbidden_local→INF，否则 L_i）；数据边双向各连一条容量 C_ij。
-    割掉 s→i 即 i 落 server 侧（付 R_i）；割掉 i→t 即 i 落 client 侧（付 L_i）。"""
+    """按基础架构.md §5.2 建图：s→i 容量（forced 置 INF 否则 R_i）、i→t（否则 L_i）、数据边双向 C_ij；割 s→i 即 i 落 server。"""
     L = dict(L_ms) if L_ms else {}
     R = dict(R_ms) if R_ms else {}
     g = nx.DiGraph()

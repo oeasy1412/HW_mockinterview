@@ -1,31 +1,7 @@
-"""client 进程全装配（impl-03 装配说明 client 侧清单的落地）。
-
-组件链：采集（CameraWorker/MicWorker/SileroVAD）→ BranchRouter（三引擎本地/远端
- interchangeable + 切换语义）← DataPlaneLink(:9000)；控制面 = TelemetryClient(:9301)
- + SignalHub + EventRules + DecisionFSM（决策宿主）+ PlacementExecutor/SafetyValve
- + ControlLink(:9300)；UI :8800（字幕/骨架/档位徽章/动作横幅/仪表）。
-
-线程/任务布局（单进程回环与双机部署同一份代码）：
-- 主 asyncio loop：TelemetryClient、ControlLink、ProbeSender、BacklogSampler、
-  HostStats、SafetyValve、UIServer、metric 周期发布；
-- FSM 线程：100ms tick；FORCE_TIER/SET_PLACEMENT 命令自 ControlLink.command_q 串行
-  消化（router.apply 最长阻塞 800ms，不得卡心跳）；FSM patch 走 _patch_q 同 tick 应用；
-- 采集线程：CameraWorker / MicWorker（各自内部线程）；pose 泵线程（feed_frame）；
-  音频泵线程（VAD 句门 → feed_audio → 句开闭 → 评分 poll）。
-
-线程矩阵（placement/epoch 读写，B2-06④ 登记；正确性依赖"FSM patch 全部串行在 FSM
-线程"约定，两处 asyncio 例外显式列出）：
-  fsm.epoch/placement   写：FSM 线程（patch 队列/on_ack/on_command）；例外＝valve 回调
-                          on_valve_applied（P0-A 接线，asyncio 线程；单属性赋值 GIL 原子）
-                        读：hub.placement_provider（asyncio）/clink state 推送（asyncio）
-  executor.epoch/placement 写：FSM 线程（on_set_placement/adopt）；例外＝valve trip（asyncio）
-                        读：link 线程（applied_epoch_provider lambda）/UI 公告/hello 出口
-  router.placement/_epoch  写：调用者线程（FSM 线程经 executor.apply；valve 时 asyncio），
-                          全程 RLock 内；feed/采集线程只在锁内读
-
-遥测口径：client 本地六信号经 TelemetryClient.local_sink 直喂 SignalHub；server 侧
-信号经 :9301 下行（on_event）回灌同一 hub；BWProber 结果经 :9300 bw_probe 回灌。
-"""
+"""client 进程全装配（单进程回环与双机部署同一份代码）。
+组件链：采集→BranchRouter←DataPlaneLink(:9000)；控制面=TelemetryClient(:9301)+SignalHub+EventRules+DecisionFSM+Executor/SafetyValve+ControlLink(:9300)；UI :8800。
+线程布局：主 asyncio loop 跑遥测/控制/探针/UI；FSM 线程 100ms tick 串行消化 patch/命令；采集/pose/音频泵各一线程。
+关键缝：placement/epoch 正确性依赖"FSM patch 全部串行在 FSM 线程"约定；router 写全程 RLock；违例仅 valve 回调（单属性 GIL 原子）。"""
 
 from __future__ import annotations
 
@@ -75,8 +51,11 @@ from client.monitor.probe_sender import ProbeConfig, ProbeSender
 from client.monitor.reporter import TelemetryClient
 from client.router.action_rules import ActionRules
 from client.router.branch_router import BranchRouter
+from client.router.follow_up import FollowUpAdvisor
 from client.router.pose_smoothing import CrossfadeBuffer, EmaSmoother
+from client.router.question_bank import QuestionBank
 from client.router.sentence_dispatcher import SentenceDispatcher
+from client.router.turn_manager import TurnManager
 from client.ui.server import KIND_SKELETON, KIND_THUMBNAIL, UiEventBus, UIServer
 
 log = get_logger("client.app")
@@ -120,11 +99,8 @@ def load_client_config(path: str) -> ClientConfig:
 
 
 class _LinkShaper:
-    """INJECT_WEAK_NET 执行体 → DataPlaneLink 令牌桶适配（D7 签名 set_profile/clear）。
-
-    回环链路只落实速率档（弱网注入主方案=令牌桶）；latency/jitter/loss 不支持，
-    计数暴露于 stats（报告 gaps 如实记录）。
-    """
+    """INJECT_WEAK_NET 执行体 → DataPlaneLink 令牌桶适配（set_profile/clear 签名）。
+    回环链路只落实速率档；latency/jitter/loss 不支持，计数在 stats。"""
 
     def __init__(self, link: DataPlaneLink) -> None:
         self._link = link
@@ -135,7 +111,7 @@ class _LinkShaper:
         if latency_ms > 0 or jitter_ms > 0 or loss_pct > 0:
             self.stats["unsupported_ignored"] += 1
         if rate_mbps is not None and rate_mbps > 0:
-            # B2-01⑤ 运行时守卫：限速只许挂数据面 :9000（铁律 ADR-C3；check_env
+            # 运行时守卫：限速只许挂数据面 :9000（铁律 ADR-C3；check_env
             # 静态扫描之外的兜底——新增第二条发送路径时此处硬拦）。URL 无显式
             # 端口视为非 9000，拒绝。
             _port = urlsplit(self._link.url).port
@@ -178,7 +154,7 @@ class ClientApp:
             heartbeat_timeout_s=dec.heartbeat_timeout_s,
             placement_provider=lambda: self.fsm.placement if self.fsm else None,
             clock=self.clock,
-            thresholds=dec.thresholds)  # laya streak 阈值同源（B2-04③：调 Thresholds 必达 hub）
+            thresholds=dec.thresholds)  # laya streak 阈值同源（与 EventRules 同一实例）
         self._rules = EventRules(dec.thresholds, tier_provider=self._current_tier)
         self.telemetry = TelemetryClient(
             cfg.telemetry_url, "client", session_id=label, clock=self.clock,
@@ -209,22 +185,48 @@ class ClientApp:
             SCORE_SERVER_TIER, self.link,
             epoch_provider=lambda: self.executor.epoch if self.executor else 0)
         pose_local = {"c1": MonitoredBackend(LocalPoseBackend("c1"), "pose", "client",
+                                             self.telemetry),
+                      # c0 预注册（带监控）：过载降档到 c0 时若走 router 懒建会绕过
+                      # MonitoredBackend → 姿态遥测全程为零（2026-10-22 实测教训）
+                      "c0": MonitoredBackend(LocalPoseBackend("c0"), "pose", "client",
                                              self.telemetry)}
         asr_local = {ASR_CLIENT_TIER: MonitoredBackend(
             LocalASRBackend(ASR_CLIENT_TIER), "asr", "client", self.telemetry)}
         score_local = {SCORE_CLIENT_TIER: MonitoredBackend(
             LocalScoreBackend(SCORE_CLIENT_TIER), "score", "client", self.telemetry)}
+        try:
+            # laya 预注册：L3 档评分走本机 laya（385ms/句），启动 preload 付清 ~9s 冷加载，
+            # 避免换档瞬间卡顿；与 c0 预注册同因（懒建会绕过监控壳）
+            score_local[SCORE_SERVER_TIER] = MonitoredBackend(
+                LocalScoreBackend(SCORE_SERVER_TIER), "score", "client", self.telemetry)
+        except Exception as e:  # noqa: BLE001
+            # 无 laya 模型/包的机器（离线新 clone 等）：降级注册 rubric，保证 client 可启动
+            log.warning("laya 本地引擎不可用，L3 评分回退 rubric：%s: %s", type(e).__name__, e)
+            score_local[SCORE_SERVER_TIER] = score_local[SCORE_CLIENT_TIER]
 
         # 远端评分提交适配：RemoteScoreBackend future → (ScoreResult, infer_ms)，
         # SentenceDispatcher 契约要纯 ScoreResult（盖章 dataclasses.replace）→ 解包转发
         dispatcher = SentenceDispatcher(
-            local=score_local[SCORE_CLIENT_TIER],
+            local=score_local[SCORE_SERVER_TIER],
             fallback=RuleBackend(),
             remote_submit=self._make_remote_submit(),
             on_result=self._on_score,
         )
 
+        # ---- 出题与追问：题库轮换单点 + 评分驱动三档话术（出题与评分永远同题） ----
+        self.questions = QuestionBank(resolve_repo_path("configs/rubrics/civil_v1.json"))
+        self.advisor = FollowUpAdvisor()
+        self.turn = TurnManager()  # 自动切题：结束语词表直切 + 答后静音 30s
+
         # ---- BranchRouter ----
+        # 本机 laya 异步提交缝：L3 时评分经 1 线程执行器 in-flight 结算，不阻塞音频泵
+        self._score_exec = concurrent.futures.ThreadPoolExecutor(
+            max_workers=1, thread_name_prefix="score-local")
+        laya_be = score_local[SCORE_SERVER_TIER]
+
+        def _local_laya_submit(sentence_id: int, text: str, rubric_id: str):
+            return self._score_exec.submit(laya_be.score, text, rubric_id)
+
         self.router = BranchRouter(
             self._initial, clock=self.clock,
             pose_local=pose_local, pose_remote=self.pose_remote,
@@ -233,16 +235,18 @@ class ClientApp:
             smoother=EmaSmoother(0.35), crossfade=CrossfadeBuffer(300.0, 40.0),
             action_rules=ActionRules(), dispatcher=dispatcher,
             sync_sender=self._send_pose_sync,
+            rubric_provider=self.questions.rubric_id,
+            score_client_async_submit=_local_laya_submit,
             on_subtitle=self._on_subtitle, on_pose=self._on_pose,
             on_action=self._on_action,
             on_status=lambda _snap: self._publish_placement(),
-            kpts_uplink=self._send_kpts_up,  # B2-06②：上行策略在 router，传输留在 app
+            kpts_uplink=self._send_kpts_up,  # 上行策略在 router，传输留在 app
         )
         self._router_cell.append(self.router)
-        # score 句边界切换的远端提交（impl-02 交接缝：configure_score_remote）
+        # score 句边界切换的远端提交
         self.router.configure_score_remote(self._make_remote_submit())
 
-        # ---- 控制面：决策器（client 进程，D1）+ 执行器 + 安全阀 + 控制链路 ----
+        # ---- 控制面：决策器（client 进程，ADR-C1）+ 执行器 + 安全阀 + 控制链路 ----
         # patch 出口走队列：FSM._emit_patch 只入队，FSM 线程同 tick 应用 + on_ack
         # （若在 emit_patch_fn 内同步回调 on_ack，会被其后的 _enter(SWITCHING) 覆盖）
         self.fsm = DecisionFSM(
@@ -258,17 +262,19 @@ class ClientApp:
             self.router, self.telemetry,
             ExecutorConfig(heartbeat_timeout_s=dec.heartbeat_timeout_s),
             shaper=_LinkShaper(self.link), clock=self.clock,
-            restrictions_provider=self._rules.restrictions)  # B2-06④：替代 _restrictions monkey-patch
+            restrictions_provider=self._rules.restrictions)  # 装配期注入限制位，不走 monkey-patch
         self.executor.adopt(self._initial)
-        # P0-A（F2）：安全阀生效 → FSM epoch/placement 同步（钩子 decider.on_valve_applied
+        # NEXT_QUESTION（题库轮换）落地回调：控制台/热键命令经 :9300 中继到此
+        self.executor.next_question_handler = self._on_next_question
+        # 安全阀生效 → FSM epoch/placement 同步（钩子 decider.on_valve_applied
         # 已有单测；此处是生产唯一接线点）。回调在 asyncio loop 线程写 fsm.epoch/placement
-        # ——单属性赋值 GIL 原子，风险级别与既有 lambda provider 相同（B2-06 线程矩阵登记）
+        # ——单属性赋值 GIL 原子，风险级别与既有 lambda provider 相同（见上方线程矩阵）
         self.executor.on_valve_applied = self.fsm.on_valve_applied
-        # 装配缝说明（impl-03 建议接 hub.snapshot，联调改判）：执行器复检是「命令合法性
-        # 守卫」而非决策重跑；回环上 D3 短 burst 保护使 bw 恒回退 passive 媒体速率
+        # 装配缝说明：执行器复检是「命令合法性守卫」而非决策重跑；回环上短 burst
+        # 保护使 bw 恒回退 passive 媒体速率
         # （≈0.05Mbps），喂进 BUDGET 复检会把合法命令误判 violates_BUDGET/ARBIT →
         # nack 风暴。保留内建开放快照（bw=99），决策器仍用真实 hub 快照求解。
-        # 勿解开下行注释——立刻 nack 风暴（02-client P1-6；B2-06⑤ 警告）：
+        # 勿解开下行注释——立刻 nack 风暴：
         # self.executor._snapshot_stub = self.hub.snapshot
         self.valve = SafetyValve(self.executor, timeout_s=dec.heartbeat_timeout_s,
                                  clock=self.clock)
@@ -278,7 +284,7 @@ class ClientApp:
                                  clock=self.clock)
 
         # ---- 监测器其余件 ----
-        # burst 上限可配：回环/千兆路径 16-128KB 在 <5ms 内到齐，被 BWProber 的 D3
+        # burst 上限可配：回环/千兆路径 16-128KB 在 <5ms 内到齐，被 BWProber 的
         # 短 burst 保护丢弃 → 永测不到 bw。加大上限后 burst 经链路 drain（≤8 帧/wake）
         # 自然展宽到 >5ms，测得的是 drain/桶受限的真实吞吐下界。
         self.probe = ProbeSender(self.link, self.telemetry,
@@ -343,10 +349,12 @@ class ClientApp:
 
     def _pose_main(self) -> None:
         last_thumb: tuple[int, float] | None = None  # (frame_seq, monotonic)；≈10fps 节流
+        last_fed_seq: int | None = None  # 同一帧不重复推理/上行（read_latest 只取最新不弹窗）
         while not self._thread_stop.is_set():
             try:
                 f = self.camera.read_latest()
-                if f is not None:
+                if f is not None and f.frame_seq != last_fed_seq:
+                    last_fed_seq = f.frame_seq
                     self.router.feed_frame(f)
                     now = time.perf_counter()
                     if last_thumb is None or (
@@ -364,7 +372,7 @@ class ClientApp:
             if chunk is None:
                 self._thread_stop.wait(0.005)
                 continue
-            # B2-06①：VAD 句门/句边界状态机归 router（on_audio_chunk），app 只喂 chunk
+            # VAD 句门/句边界状态机归 router（on_audio_chunk），app 只喂 chunk
             self.router.on_audio_chunk(chunk)
             self.router.poll_score(0)
 
@@ -372,6 +380,9 @@ class ClientApp:
 
     async def run(self) -> None:
         stop = asyncio.Event()
+        # 必须先于 link.start() 绑定主 loop：否则惰性绑定被数据面线程首次 publish 钉死到
+        # link 线程 loop，退避重连期间字幕/骨架全停
+        self._bus.bind()
         self.link.start()
         self.camera.start()
         self.mic.start()
@@ -399,6 +410,7 @@ class ClientApp:
                  self._initial.tier, self._initial.epoch)
         self._publish_placement()
         self._publish_status()
+        self._publish_question()
         try:
             await stop.wait()
         finally:
@@ -407,7 +419,7 @@ class ClientApp:
     async def _metric_ticker(self) -> None:
         while True:
             await asyncio.sleep(1.0)
-            # 探测自适应回灌：hub 的 bw 估计 → ProbeSender 突发尺寸（D3 自适应闭环）
+            # 探测自适应回灌：hub 的 bw 估计 → ProbeSender 突发尺寸（自适应闭环）
             bw = self.hub.bw_effective()
             if bw is not None:
                 self.probe.bw_est_mbps = bw
@@ -419,10 +431,14 @@ class ClientApp:
                                "asr_rtf": round(rtf, 3) if rtf is not None else None,
                                "score_infer_ms": round(laya_ms, 1) if laya_ms is not None else None})
             self._publish_placement()  # 迟连接的页面也能拿到当前档位（幂等小事件）
+            self._publish_question()  # 同上：题目条常驻状态，迟开页面也能看到当前题
+            if self.turn.tick(self.clock.now_ms()):
+                self._auto_advance()  # 答后静音超时：自动切下一题
 
     def _shutdown(self, ui: UIServer) -> None:
         log.info("client shutting down")
         self._thread_stop.set()
+        self._score_exec.shutdown(wait=False)
         for t in self._tasks:
             t.cancel()
         self.camera.stop()
@@ -460,7 +476,7 @@ class ClientApp:
                "reason": getattr(cfg.reason, "value", cfg.reason),
                "origin_ts_ms": cfg.origin_ts_ms}
         raw = self.executor.on_set_placement(msg)
-        # 信封适配收拢为具名函数（B2-06③，实现 = executor.ack_to_fsm；wire 形状不变）
+        # 信封适配收拢为具名函数（实现 = executor.ack_to_fsm；wire 形状不变）
         ack = ack_to_fsm(raw)
         self.fsm.on_ack(ack)
         log.info("patch epoch=%s ok=%s err=%s applied_ms=%s detail=%s",
@@ -468,7 +484,7 @@ class ClientApp:
         if ack["ok"] and self.executor.placement is not None:
             self.clink.send_placement(self.executor.placement.model_dump(mode="json"))
             self._apply_camera_preset()
-            # B2-08：ack 采纳后 UI 公告=生效真相。router.apply 中途经 on_status 发的
+            # ack 采纳后 UI 公告=生效真相。router.apply 中途经 on_status 发的
             # 公告读的是采纳前 executor 态（落后一个 epoch），此处以采纳后值覆盖。
             self._publish_placement()
 
@@ -506,11 +522,14 @@ class ClientApp:
     def _on_subtitle(self, sid: int, text: str | None, final: bool, ts_ms: float) -> None:
         self._bus.publish({"type": "subtitle", "sentence_id": sid, "text": text,
                            "final": final, "ts_ms": ts_ms})
+        # ts_ms 是 ASR 引擎的钟（远端档=服务器钟），不能与本机计时器相减——就地盖本机钟
+        if final and text and self.turn.on_sentence(text, self.clock.now_ms()):
+            self._auto_advance()  # 结束语词表命中：直接切下一题
 
     def _on_pose(self, kp, side: str) -> None:
         self._bus.publish_binary(KIND_SKELETON,
                                  np.ascontiguousarray(kp.pts, dtype="<f4").tobytes())
-        # L2 本地关键点上行的「是否上行」策略在 router（B2-06②：_maybe_upload_local_kpts
+        # L2 本地关键点上行的「是否上行」策略在 router（_maybe_upload_local_kpts
         # 经 kpts_uplink 回调到达此处）；app 只保留传输。
 
     def _send_kpts_up(self, kp, tier: str, infer_ms: float) -> None:
@@ -523,15 +542,49 @@ class ClientApp:
     def _on_action(self, code: str, text: str, ts_ms: float) -> None:
         self._bus.publish({"type": "action", "code": code, "text": text, "ts_ms": ts_ms})
 
+    # ---- 出题条与面试官追问（UI 事件） ----
+
+    def _publish_question(self) -> None:
+        q = self.questions.current()
+        self._bus.publish({"type": "question", "rubric_id": self.questions.rubric_id(),
+                           "text": str(q.get("text", "")),
+                           "index": self.questions.index, "total": self.questions.total})
+
+    def _on_next_question(self, payload: dict) -> dict:
+        """NEXT_QUESTION 落地：环形轮换到下一题，评分口径随 rubric_provider 自动跟随。"""
+        q = self.questions.advance()
+        self.turn.on_advance()
+        self._publish_question()
+        return {"rubric_id": self.questions.rubric_id(), "text": str(q.get("text", "")),
+                "index": self.questions.index, "total": self.questions.total}
+
+    def _auto_advance(self) -> None:
+        """结束语命中/静音超时的自动切题：同一落点（advance + 广播新题）。"""
+        q = self.questions.advance()
+        self.turn.on_advance()
+        self._publish_question()
+        log.info("auto next question: rubric=%s text=%s",
+                 self.questions.rubric_id(), str(q.get("text", "")))
+
     def _on_score(self, result: ScoreResult, ts_ms: float = 0.0) -> None:
         # 本地/远端评分统一出口（dispatcher.on_result 与 router.on_score 同一函数，
         # 远端成功路径只经 poll→router.on_score，本地/兜底路径经 dispatcher._emit）
+        rubric = self.questions.entry_by_id(result.rubric_id)
+        thr = float(rubric.get("off_topic_threshold", 0.5))
+        wrong = bool(result.off_topic)
+        wrong_p = float(result.wrong_prob)
+        verdict_conf = max(wrong_p, 1.0 - wrong_p)  # 判定置信度 = 报告侧概率
         self._bus.publish({"type": "metric", "score": {
             "sentence_id": result.sentence_id, "choice": list(result.choice),
-            "score": dict(result.score), "off_topic": bool(result.off_topic),
+            "score": dict(result.score), "off_topic": wrong,
+            "wrong_prob": round(wrong_p, 3), "ot_thr": thr,
             "confidence": float(result.confidence), "engine": result.engine}})
-        log.info("score sid=%s engine=%s choice=%s score=%s",
-                 result.sentence_id, result.engine, result.choice, result.score)
+        fw = self.advisor.on_score(result, rubric)
+        if fw is not None:
+            self._bus.publish({"type": "follow_up", "tier": fw.tier, "text": fw.text})
+        log.info("score sid=%s engine=%s choice=%s score=%s 判断错误=%s 置信度=%.2f fu=%s",
+                 result.sentence_id, result.engine, result.choice, result.score,
+                 wrong, verdict_conf, fw.tier if fw is not None else "-")
 
     def _on_link_status(self, state: str, detail: str) -> None:
         self._link_state = state

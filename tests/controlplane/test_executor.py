@@ -1,4 +1,4 @@
-"""T10 单测：执行器 epoch 守卫/C1 复检/ACK 钟差、安全阀 3s 直切 L3（fail_l3 路径）、注入 ttl。"""
+"""执行器单测：epoch 守卫/C1 复检/ACK 钟差、安全阀 3s 直切 L3（fail_l3 路径）、注入 ttl。"""
 
 from __future__ import annotations
 
@@ -30,10 +30,7 @@ class _Ack:
 
 
 class FakeRouter:
-    """记录调用的假 BranchRouter（合成 PlacementAck）。
-
-    P0-A 桩适配（附录 D-1）：补 ``placement`` 生效态属性（F3 executor 消费 router
-    真相）；``fail_l3`` 加 ``origin_ts_ms`` 形参并产出 L3 形态 cfg（含 valve epoch）。"""
+    """记录调用的假 BranchRouter 桩：补 placement 属性与 fail_l3 的 origin_ts_ms 形参（executor 消费 router 真相）。"""
 
     def __init__(self, initial=None, fail_l3_ok=True):
         self.calls: list = []
@@ -131,14 +128,14 @@ def test_c1_violation_nack():
 
 def test_normal_patch_merges_full_cfg_and_ack_max():
     router, tel, ex = _mk()
-    ex.set_offset(100.0)  # 钟差健康度照常喂（P0-B：不再参与 applied 计算）
+    ex.set_offset(100.0)  # 钟差健康度照常喂（不参与 applied 计算）
     ex._clock.ms = 500.0
     out = ex.on_set_placement({"epoch": 44, "origin_ts_ms": 150.0,
                                "reason": "EV_BW_DOWN",
                                "patch": {"pose": {"side": "server", "tier": "c1",
                                                   "params": {"fps": 15, "preset": "320x240"}}}})
     assert out["resp"] == "ack" and out["payload"]["ok"]
-    # applied = done(500) − origin(150) 同钟基直减 = 350（offset 不掺入；§6 登记改写：
+    # applied = done(500) − origin(150) 同钟基直减 = 350（offset 不掺入；
     # 期望 250→350，原断言钉死钟差掺入的 bug 行为）
     assert out["payload"]["applied_ms"] == pytest.approx(350.0)
     assert "clock" not in out["payload"]["detail"]  # 已同步 → 无健康度标记
@@ -150,8 +147,8 @@ def test_normal_patch_merges_full_cfg_and_ack_max():
 
 
 def test_applied_future_origin_rejected():
-    """原 test_applied_negative_clock_unsynced 改写（§6 登记）：负值仅可能来自异常
-    输入（origin 在未来）→ None + future_origin；offset 不再是 gate。"""
+    """负 applied 值仅可能来自异常输入（origin 在未来）→ None + future_origin；
+    offset 不再是 gate。"""
     router, tel, ex = _mk()
     ex.set_offset(0.0)  # 已同步
     ex._clock.ms = 10.0
@@ -163,7 +160,7 @@ def test_applied_future_origin_rejected():
 
 
 def test_applied_without_offset_still_measured():
-    """P0-B 新增：offset=None 只作信息性 unsynced 标记，applied 照常直减。"""
+    """offset=None 只作信息性 unsynced 标记，applied 照常直减。"""
     router, tel, ex = _mk()
     ex._clock.ms = 500.0
     out = ex.on_set_placement({"epoch": 46, "origin_ts_ms": 150.0,
@@ -187,10 +184,10 @@ def test_safety_valve_trips_once_after_3s_and_fails_l3():
     assert valve.degraded and valve.trip_count == 1
     assert router.fail_calls == 1
     assert ex.placement.tier == "L3"
-    assert ex.placement is router.placement  # F3：executor 真相 = router 生效态
+    assert ex.placement is router.placement  # executor 真相 = router 生效态
     assert ex.placement.assignments["pose"].tier == "c0"
     assert ex.placement.assignments["asr"].side == "client"
-    assert ex.placement.assignments["score"].tier == "rubric"
+    assert ex.placement.assignments["score"].tier == "laya-322M"
     # degraded 期间不重复触发
     clock.ms = 6000.0
     assert valve.check() is False
@@ -218,7 +215,7 @@ def test_valve_rearm_after_link_up_and_retrip():
     assert ex.epoch == 0x8000_0000 | (42 + 2)  # 每次 +1 高段单调
 
 def test_valve_applied_syncs_fsm_hook():
-    """P0-A F2：ok 时回调 on_valve_applied（app 装配 fsm.on_valve_applied 后阀后
+    """ok 时回调 on_valve_applied（app 装配 fsm.on_valve_applied 后阀后
     FSM epoch/placement 不再脱同步）。"""
     router, tel, ex = _mk()
     seen: list = []
@@ -229,7 +226,7 @@ def test_valve_applied_syncs_fsm_hook():
 
 
 def test_valve_router_failure_nack_and_no_fsm_sync():
-    """P0-A F4：router 失败 → resp=nack + exec.fail 遥测 + 不回调 on_valve_applied；
+    """router 失败 → resp=nack + exec.fail 遥测 + 不回调 on_valve_applied；
     epoch/placement 仍以 router 生效态为准。"""
     router, tel, ex = _mk(fail_l3_ok=False)
     seen: list = []
@@ -269,7 +266,7 @@ def test_inject_rate_zero_clears_immediately():
 
 
 def test_valve_priority_over_commands_degraded_still_applies_forced():
-    """§5：degraded 期间 SET_PLACEMENT 仍可执行（管理员强制，epoch 正常单调）。"""
+    """安全阀 degraded 期间 SET_PLACEMENT 仍可执行（管理员强制，epoch 正常单调）。"""
     router, tel, ex = _mk()
     clock = _Clock()
     valve = SafetyValve(ex, timeout_s=3.0, clock=clock)
@@ -281,3 +278,29 @@ def test_valve_priority_over_commands_degraded_still_applies_forced():
         "pose": {"side": "server", "tier": "c1", "params": {"fps": 15, "preset": "320x240"}}}})
     assert out["resp"] == "ack"  # 不被 valve 阻塞
     assert ex.epoch == 0x8000_0000 | 44
+
+
+def test_next_question_delegates_to_handler():
+    _router, _tel, ex = _mk()
+    seen: list = []
+    ex.next_question_handler = lambda payload: seen.append(payload) or {
+        "rubric_id": "q2", "index": 2, "total": 3}
+    out = ex.on_next_question({})
+    assert out["resp"] == "ack" and out["payload"]["rubric_id"] == "q2"
+    assert seen == [{}]
+
+
+def test_next_question_nack_when_not_assembled():
+    _router, _tel, ex = _mk()
+    assert ex.on_next_question({})["resp"] == "nack"
+
+
+def test_next_question_nack_on_handler_error():
+    _router, _tel, ex = _mk()
+
+    def _boom(_payload):
+        raise RuntimeError("bank broken")
+
+    ex.next_question_handler = _boom
+    out = ex.on_next_question({})
+    assert out["resp"] == "nack" and "RuntimeError" in out["payload"]["err"]
