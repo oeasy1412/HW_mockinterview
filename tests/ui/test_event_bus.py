@@ -1,6 +1,6 @@
-"""B2-05 验收：UiEventBus 跨线程 publish 桥（call_soon_threadsafe）+ 满队列丢最旧。
+"""UiEventBus 跨线程 publish 桥（call_soon_threadsafe）+ 满队列丢最旧。
 
-修复前：worker 线程直投 asyncio.Queue——put_nowait 经外线程 set_result 唤醒等待方，
+背景：worker 线程直投 asyncio.Queue——put_nowait 经外线程 set_result 唤醒等待方，
 不写 loop self-pipe，loop 在 poll 中等待时消费端滞留到外部事件才醒（丢唤醒）；
 本组用例消费者先挂起（loop 入 poll）再收并发写入，限时送达断言在修复前超时红、
 修复后毫秒级绿。

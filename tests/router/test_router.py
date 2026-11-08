@@ -265,7 +265,9 @@ def test_asr_resubscribe_cross_side() -> None:
     ack = router.apply(make_cfg(2, asr=("client", "zipformer-zh-14M-int8")))
     assert ack.ok and ack.detail["asr"] == DETAIL_RESUBSCRIBED
     assert mocks["asr"].close_count == 1  # 半切换收口
-    assert mocks["asr_14m"].open_count == 1  # 改订阅恰开一次新端
+    # 新端惰性开：apply 只换引擎引用，下次句开才 open 新端（恰一次）
+    router.on_sentence_open()
+    assert mocks["asr_14m"].open_count == 1
 
 
 def test_asr_model_swap_same_side() -> None:
@@ -427,7 +429,7 @@ class VadRecordingASR:
 
 
 def test_on_audio_chunk_sentence_boundaries_equivalent_to_old_app_loop() -> None:
-    """B2-06①：VAD open/close 经 router.on_audio_chunk 产生与原 app._audio_main
+    """VAD open/close 经 router.on_audio_chunk 产生与原 app._audio_main
     等价的句边界序列；close 块仍按 speech 喂（原状态机时序）。"""
     gate = ScriptedGate({0: "open", 2: "close"})
     remote = VadRecordingASR()
@@ -443,7 +445,7 @@ def test_on_audio_chunk_sentence_boundaries_equivalent_to_old_app_loop() -> None
 
 
 def test_pose_local_kpts_upload_policy_by_tier() -> None:
-    """B2-06②：L2 本地档（c1@client）关键点上行；L3（c0 本地渲染）不上行；
+    """L2 本地档（c1@client）关键点上行；L3（c0 本地渲染）不上行；
     server 侧姿态不经此出口（远端帧不产生本地上行）。"""
     f = Frame(ts_ms=0.0, frame_seq=7, jpeg=b"", width=64, height=64)
     ups_l2: list[tuple[int, str]] = []
