@@ -7,4 +7,4 @@ $py = Join-Path $root ".venv\Scripts\python.exe"
 Start-Process -FilePath $py -ArgumentList "-u","-m","server","--config","configs\server.toml" -WorkingDirectory $root -WindowStyle Hidden -RedirectStandardOutput (Join-Path $root "server_run.log") -RedirectStandardError (Join-Path $root "server_run.err")
 Start-Sleep -Seconds 12
 Start-Process -FilePath $py -ArgumentList "-u","-m","client","--config","configs\client_real.toml" -WorkingDirectory $root -WindowStyle Hidden -RedirectStandardOutput (Join-Path $root "client_real.log") -RedirectStandardError (Join-Path $root "client_real.err")
-Write-Host "server(:9000/:9300/:9301/:8300) + client(:8800) 已启动；浏览器打开 http://127.0.0.1:8300/ 与 http://127.0.0.1:8800/"
+Write-Host "server(:9000/:9300/:9301/:10300) + client(:8800) 已启动；浏览器打开 http://127.0.0.1:10300/ 与 http://127.0.0.1:8800/"

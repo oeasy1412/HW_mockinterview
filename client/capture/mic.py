@@ -11,7 +11,7 @@ import wave
 from collections import deque
 
 from common.backends.types import AudioChunk
-from common.util.clock import MonoClock
+from common.util.clock import MonoClock, sleep_until
 from common.util.config import resolve_repo_path
 from common.util.logging import get_logger
 
@@ -99,7 +99,7 @@ class MicWorker(threading.Thread):
             now = self._clock.now_ms()
             if next_t <= now:
                 next_t = now
-            self._sleep_until(next_t)
+            sleep_until(self._halt, self._clock, next_t)
 
     def _run_device(self) -> None:
         """真机路径：sounddevice.InputStream 16k/mono/int16/blocksize=1600。"""
@@ -123,11 +123,8 @@ class MicWorker(threading.Thread):
                       exc, self._device)
 
     def _on_audio(self, indata, frames, time_info, status) -> None:  # noqa: ANN001
-        """PortAudio 回调线程：tobytes() 直接入环，满丢最旧+starved，绝不阻塞。"""
-        if len(self._raw) == self._raw.maxlen:
-            self._raw.popleft()
-            self._stats["starved"] += 1
-        self._raw.append(indata.tobytes())
+        """PortAudio 回调线程：tobytes() 后与 null 模式同口径入环，绝不阻塞。"""
+        self._push_raw(indata.tobytes())
 
     def _push_raw(self, block: bytes) -> None:
         """null 模式生产端：与回调同口径入环。"""

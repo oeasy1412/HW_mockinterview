@@ -110,9 +110,8 @@ class BranchRouter:
         self.kpts_uplink = kpts_uplink
         self._vad_state = "silence"  # VAD 句门状态机（句边界语义归 router）
         self._window_cv = threading.Condition(self._lock)  # 迁移窗口等待（wait 释放锁）
-        # asr 运行态：句首绑定的引擎（句边界生效语义）。
-        # 配置初始档可能不在预装注册表（app.py 只预装 ASR_CLIENT_TIER）→ 懒建补齐，
-        # 同 apply() 冷档路径；否则 feed_audio/close 静默拿 None 引擎（无字幕无评分无日志）。
+        # asr 运行态：句首绑定引擎（句边界生效语义）；初始档可能不在预装注册表
+        # （app 只预装 ASR_CLIENT_TIER）→ 懒建补齐，否则 feed_audio/close 静默拿 None 引擎。
         asg0 = initial.assignments["asr"]
         if asg0.side == "client":
             be = self.asr_local.get(asg0.tier)
@@ -125,6 +124,9 @@ class BranchRouter:
             self._asr_engine = self.asr_remote
         # score 运行态
         self._score_remote_submit: Callable | None = None
+        # 远端收句（asr=server）：VAD 收口即发 EOS，final 异步回流后补提交评分
+        self._awaiting_final: dict[int, tuple[str, float]] = {}  # sid → (rid, ts)
+        self._late_finals: list[tuple[int, str, str, float]] = []  # 回流 final → 评分提交队列
 
         # 句状态（client 单点分配，永不归零；sid 从 1 起，0 保留）
         self._sid = 0
@@ -360,7 +362,7 @@ class BranchRouter:
             asg = self.placement.assignments["pose"]
             dual_side = self._pose_pending_side if self._pose_window_result is None else None
             dual_tier = self._pose_pending_tier
-        # ① placement 侧
+        # placement 侧先估并驱动迁移窗口/平滑
         kp = self._pose_estimate_side(asg.side, asg.tier, f)
         rendered: np.ndarray | None = None
         with self._lock:
@@ -371,7 +373,7 @@ class BranchRouter:
                     out = self.smoother.update(kp.pts) if self.smoother is not None else kp.pts
                 if out is not None:
                     rendered = np.asarray(out, dtype=np.float32)
-        # ② pending 侧（双跑：迁移窗口内新旧两端都估计）
+        # pending 侧双跑：迁移窗口内新旧两端都估计
         kp2: Keypoints | None = None
         if dual_side is not None and dual_side != asg.side:
             kp2 = self._pose_estimate_side(dual_side, dual_tier, f)
@@ -451,6 +453,12 @@ class BranchRouter:
         except Exception:  # noqa: BLE001
             log.exception("asr feed failed")
             return []
+        for t in outs:
+            if t.final:
+                with self._lock:  # feed_audio 不持锁；远端收句的 final 回流 → 补提交队列
+                    rid_ts = self._awaiting_final.pop(t.sentence_id, None)
+                if rid_ts is not None:
+                    self._late_finals.append((t.sentence_id, t.text, rid_ts[0], rid_ts[1]))
         return self._emit_transcripts(outs)
 
     def _emit_transcripts(self, outs: list[Transcription]) -> list[Transcription]:
@@ -480,6 +488,7 @@ class BranchRouter:
                 return self._sid
             self._sid += 1
             self._sid_open = True
+            self._sid_open_ms = self.clock.now_ms()
             asg = self.placement.assignments["asr"]
             if asg.side == "client":
                 self._asr_engine = self._asr_engine or self.asr_local.get(asg.tier)
@@ -494,13 +503,18 @@ class BranchRouter:
         """VAD 收口：收口 ASR（拿 final 并上屏）→ 评分提交 → score 句边界切换生效。"""
         with self._lock:
             sid = self._sid
+            asg = self.placement.assignments["asr"]
             text = self._close_open_sentence(commit_anchor=False, emit_final=True)
             rid = self._rubric_provider()
             ts = self.clock.now_ms()
             score_cfg = self._score_pending_cfg
             self._score_pending_cfg = None
+            remote_deferred = asg.side == "server" and not text
+            if remote_deferred:
+                # 远端 EOS 已发、final 异步回流：挂起待补提交，不按空文本丢评分
+                self._awaiting_final[sid] = (rid, ts)
         # 锁外提交评分：本机 laya ~385ms/句，不得持锁阻塞 pose feed_frame（30fps 共享此锁）
-        if self.dispatcher is not None:
+        if self.dispatcher is not None and not remote_deferred:
             # 短句/dedup 判定统一由 dispatcher 负责（skipped/dedup 计数在内）
             self.dispatcher.on_sentence_close(sid, text, rid, ts)
         if score_cfg is not None:
@@ -536,6 +550,11 @@ class BranchRouter:
     def poll_score(self, timeout_s: float = 0.0) -> list[ScoreResult]:
         if self.dispatcher is None:
             return []
+        with self._lock:
+            late = self._late_finals
+            self._late_finals = []
+        for sid, text, rid, ts in late:  # 远端收句的 final 回流补提交（锁外，laya 异步）
+            self.dispatcher.on_sentence_close(sid, text, rid, ts)
         results = self.dispatcher.poll(timeout_s)
         for r in results:
             if self.on_score is not None:

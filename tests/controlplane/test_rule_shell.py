@@ -36,7 +36,7 @@ _NO_REST = {"pose": None, "asr": None, "score": None}
 
 def test_c1_asr_client_requires_zipformer() -> None:
     # 限制位置位（asr 合法驻 client）但 tier 错 → C1 修正为 zipformer
-    rest = {"pose": None, "asr": "overload", "score": None}
+    rest = {"pose": None, "asr": "overload@server", "score": None}
     cand = _cfg(Assignment(side="client", tier="c1", params={"fps": 30}),
                 Assignment(side="client", tier="paraformer-large-int8"),
                 Assignment(side="server", tier="laya-322M"), strict=False)
@@ -45,10 +45,10 @@ def test_c1_asr_client_requires_zipformer() -> None:
     assert out.assignments["asr"].side == "client"  # 限制位保住 client
     assert validate_only(out, _snap(), rest) is None
     assert validate_only(cand, _snap(), rest) == "C1"
-    # 无限制位 → 仲裁回 server（paraformer）
+    # 无限制位 → 不改写（用户/初值指定归属优先，"卡了也是指定模型"）
     out2 = apply(cand, _snap(), _NO_REST)
-    assert out2.assignments["asr"].side == "server"
-    assert out2.assignments["asr"].tier == "paraformer-large-int8"
+    assert out2.assignments["asr"].side == "client"
+    assert out2.assignments["asr"].tier == "zipformer-zh-14M-int8"
 
 
 def test_c2_asr_server_requires_paraformer() -> None:
@@ -119,25 +119,40 @@ def test_budget_cascades_to_score_then_asr() -> None:
     assert out2.assignments["asr"].side == "server"
 
 
-def test_asr_arbitration_quality_override() -> None:
-    # solve 判 client + 无限制位 + 非 L3 → 回 server
+def test_asr_arbitration_overload_escape_only() -> None:
+    # 无位 + 内核判 client → 不改写（用户/初值指定归属优先，"卡了也是指定模型"）
     cand = _cfg(Assignment(side="client", tier="c1", params={"fps": 30}),
                 Assignment(side="client", tier="zipformer-zh-14M-int8"),
                 Assignment(side="server", tier="laya-322M"))
     out = apply(cand, _snap(), _NO_REST)
-    assert out.assignments["asr"].side == "server"
-    assert out.assignments["asr"].tier == "paraformer-large-int8"
-    assert validate_only(cand, _snap(), _NO_REST) == "ARBIT"
-    # 限制位置位 → 允许 client+zipformer
-    rest = {"pose": None, "asr": "overload", "score": None}
+    assert out.assignments["asr"].side == "client"
+    assert validate_only(cand, _snap(), _NO_REST) is None
+    # 位=overload@server（过载在 server）→ 允许驻 client
+    rest = {"pose": None, "asr": "overload@server", "score": None}
     out2 = apply(cand, _snap(), rest)
     assert out2.assignments["asr"].side == "client"
-    assert validate_only(out2, _snap(), rest) is None
-    # L3 → 允许全本地
+    assert validate_only(cand, _snap(), rest) is None
+    # 位=overload@client（弱PC zipformer 自身过载）→ 逃离改写回 server；移入过载侧判 ARBIT
+    rest_c = {"pose": None, "asr": "overload@client", "score": None}
+    out3 = apply(cand, _snap(), rest_c)
+    assert out3.assignments["asr"].side == "server"
+    assert out3.assignments["asr"].tier == "paraformer-large-int8"
+    assert validate_only(cand, _snap(), rest_c) == "ARBIT"
+    # L3 → 全本地合法
     cand_l3 = _cfg(Assignment(side="client", tier="c0", params={"fps": 30, "preset": "640x480"}),
                    Assignment(side="client", tier="zipformer-zh-14M-int8"),
                    Assignment(side="client", tier="rubric"), tier="L3")
     assert validate_only(cand_l3, _snap(), _NO_REST) is None
+
+
+def test_no_capacity_snap_is_inert():
+    """bw=None（容量未测得）：C4/预算不判定，validate 不误报（决策入口已挂起，此处防御）。"""
+    cand = _cfg(Assignment(side="server", tier="c2", params={"fps": 30}),
+                Assignment(side="server", tier="paraformer-large-int8"),
+                Assignment(side="server", tier="laya-322M"))
+    assert validate_only(cand, _snap(None), _NO_REST) is None
+    out = apply(cand, _snap(None), _NO_REST)
+    assert out.assignments["pose"].side == "server"  # 无测量不做预算降阶
 
 
 def test_budget_asr_forced_local_at_extreme_bw() -> None:

@@ -311,20 +311,20 @@ class DataPlaneLink:
             self._wake.clear()
 
     async def _drain(self, ws: ClientConnection) -> None:
-        # ① audio 全排空（桶不足 → 放回队首下个 tick 再试，不丢）
+        # 先排空 audio（桶不足 → 放回队首下个 tick 再试，不丢）
         while True:
             item = self._pop_audio()
             if item is None:
                 break
             if not await self._send_item(ws, item, wait_for_bucket=True):
                 break
-        # ② probe ≤8（桶不足丢新）
+        # probe 每轮 ≤8 帧（桶不足丢新）
         for _ in range(_DRAIN_PROBE):
             item = self._pop_probe()
             if item is None:
                 break
             await self._send_item(ws, item, drop_on_bucket=True)
-        # ③ bulk ≤8（pose 桶不足丢该帧；控制类等待放回）
+        # bulk 每轮 ≤8 帧（pose 桶不足丢该帧；控制类等待放回）
         for _ in range(_DRAIN_BULK):
             item = self._peek_bulk()
             if item is None:

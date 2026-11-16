@@ -80,11 +80,11 @@ class FakeShaper:
         self.cleared += 1
 
 
-def _mk(shaper=None, fail_l3_ok=True):
+def _mk(shaper=None, fail_l3_ok=True, restrictions_provider=None):
     router = FakeRouter(initial=_init_cfg(), fail_l3_ok=fail_l3_ok)
     tel = _Tel()
     ex = PlacementExecutor(router, tel, ExecutorConfig(), shaper=shaper or FakeShaper(),
-                           clock=_Clock())
+                           clock=_Clock(), restrictions_provider=restrictions_provider)
     ex.adopt(_init_cfg())
     return router, tel, ex
 
@@ -124,6 +124,41 @@ def test_c1_violation_nack():
     assert out["resp"] == "nack"
     assert out["payload"]["err"] == "violates_C1"
     assert router.calls == []  # 未触达 router
+
+
+def test_restrictions_provider_overload_allows_asr_client():
+    """限制位同源：asr=overload@server（过载在 server）位下 asr→client patch 放行（回归：视图分裂曾致 ARBIT 风暴）。"""
+    router, tel, ex = _mk(restrictions_provider=lambda: {"pose": None, "asr": "overload@server", "score": None})
+    out = ex.on_set_placement({"epoch": 44, "patch": {
+        "asr": {"side": "client", "tier": "zipformer-zh-14M-int8"}}})
+    assert out["resp"] == "ack"
+
+
+def test_builtin_none_restrictions_allow_asr_client():
+    """未装配 provider（内建全-None，无方向位）：asr→client patch 放行——用户/初值指定归属优先。"""
+    router, tel, ex = _mk()
+    out = ex.on_set_placement({"epoch": 44, "patch": {
+        "asr": {"side": "client", "tier": "zipformer-zh-14M-int8"}}})
+    assert out["resp"] == "ack"
+
+
+def test_merge_honors_patch_tier():
+    """patch 携带的 tier 进复检与生效配置（回归：曾恒用 cur.tier 致 nominal 失真 → ARBIT 误判风暴）。"""
+    router, tel, ex = _mk()
+    out = ex.on_set_placement({"epoch": 43, "tier": "L2",
+                               "patch": {"pose": {"side": "client", "tier": "c1",
+                                                  "params": {"fps": 30}}}})
+    assert out["resp"] == "ack"
+    assert router.calls[-1].tier == "L2"
+
+
+def test_merge_without_tier_keeps_cur():
+    """未带 tier（控制台支路级 patch）→ 沿用 cur.tier。"""
+    router, tel, ex = _mk()
+    out = ex.on_set_placement({"epoch": 43, "patch": {
+        "pose": {"side": "server", "tier": "c1", "params": {"fps": 15, "preset": "320x240"}}}})
+    assert out["resp"] == "ack"
+    assert router.calls[-1].tier == "L0"
 
 
 def test_normal_patch_merges_full_cfg_and_ack_max():

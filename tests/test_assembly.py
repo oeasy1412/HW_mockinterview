@@ -1,6 +1,5 @@
-"""装配级回归（真 ClientApp 组件图测试，懒连接不 start 不开事件循环）。
-命令路径复刻 FSM 线程消化序 command_q→_drain_commands→patch_q→_drain_patches；覆盖三场景：阀后 FORCE_TIER 3s 受理、800ms 回滚保 executor 真相、阀后 hello_ack 保高 epoch。
-注意：app 为 module 级共享实例，安全阀/epoch 状态跨用例累积——用例须按文件顺序执行，勿单抽并行。"""
+"""装配级回归（真 ClientApp 组件图，懒连接不 start）：命令路径复刻 FSM 线程消化序，覆盖阀后 FORCE 3s 受理/800ms 回滚保真相/阀后 hello_ack 保高 epoch。
+app 为 module 级共享实例，安全阀/epoch 状态跨用例累积——用例须按文件顺序执行，勿单抽并行。"""
 
 from __future__ import annotations
 
@@ -32,9 +31,8 @@ class _StubPoseBackend:
 
 
 def _cfg() -> ClientConfig:
-    # 初始 = L2 形态（pose 本地 c1）：安全阀 L3 迁移走同侧 tier 切换即可达成——
-    # harness 无 feed_frame 驱动，跨端 pose 迁移必被 800ms 窗口判败（那是
-    # test_router_rollback_keeps_executor_truth 的用例）
+    # 初始 L2 形态（pose 本地 c1）：安全阀迁移走同侧 tier 切换即可达成；
+    # harness 无 feed_frame 驱动，跨端 pose 迁移必被 800ms 窗口判败（归 rollback 用例）
     return ClientConfig(
         session_label="assembly",
         placement={
@@ -141,7 +139,7 @@ def test_ui_announcement_and_camera_preset_match_effective_placement(app: Client
         app._bus.publish = orig_publish
     assert r["resp"] == "ack"
 
-    # ① 执行真相 = router 生效态，公告读 executor —— 三者一致
+    # 执行真相 = router 生效态，公告读 executor —— 三者一致
     assert app.executor.placement is app.router.placement
     ann = [f for f in frames if f.get("type") == "placement"]
     assert ann, "patch ack 后未收到 placement 公告"
@@ -153,7 +151,7 @@ def test_ui_announcement_and_camera_preset_match_effective_placement(app: Client
         rt = snap["branches"][branch]
         assert info["tier"] == rt["tier"]
         assert info["backend"] == ("local" if rt["backend"] == "client" else "remote")
-    # ② 相机预设读到生效档：期望值从生效 placement 的 pose params 导出
+    # 相机预设读到生效档：期望值从生效 placement 的 pose params 导出
     pose_params = app.executor.placement.assignments["pose"].params or {}
     preset = pose_params.get("preset")
     w, h = (int(x) for x in str(preset).lower().split("x")) if preset else (320, 240)

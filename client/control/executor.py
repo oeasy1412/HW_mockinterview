@@ -85,15 +85,15 @@ class PlacementExecutor:
                 return self._ack(msg, ok=False, err="stale_epoch",
                                  extra={"epoch_current": self.epoch})
         # 2) C1-C6 本地复检（schema 校验 + rule_shell.validate_only 双保险）
-        from client.control.rule_shell import validate_only as _vo
         try:
-            merged = self._merge(patch, epoch, msg.get("reason", "EV_MANUAL"), origin_ts_ms)
+            merged = self._merge(patch, epoch, msg.get("reason", "EV_MANUAL"), origin_ts_ms,
+                                 msg.get("tier") or msg.get("payload", {}).get("tier"))
         except Exception as e:
             code = "C1" if "C1" in str(e) else ("C2" if "C2" in str(e) else
                                                 ("C5" if "C5" in str(e) else "schema"))
             return self._ack(msg, ok=False, err=f"violates_{code}", extra={"detail": str(e)})
         snap = self._snapshot_stub()
-        violation = _vo(merged, snap,
+        violation = validate_only(merged, snap,
                         (self._restrictions_provider or self._restrictions)())
         if violation is not None:
             return self._ack(msg, ok=False, err=f"violates_{violation}")
@@ -132,7 +132,8 @@ class PlacementExecutor:
             "applied_ms": applied, "detail": detail})
         return out
 
-    def _merge(self, patch: dict, epoch: int, reason: str, origin_ts_ms: float) -> PlacementConfig:
+    def _merge(self, patch: dict, epoch: int, reason: str, origin_ts_ms: float,
+               tier: str | None = None) -> PlacementConfig:
         from client.control.events import BRANCHES
         cur = self.placement
         asg = {}
@@ -150,7 +151,7 @@ class PlacementExecutor:
             asg[b] = base
         return PlacementConfig(epoch=epoch, assignments=asg,
                                reason=reason, origin_ts_ms=origin_ts_ms,
-                               tier=cur.tier if cur else None)
+                               tier=tier or (cur.tier if cur else None))
 
     def _snapshot_stub(self):
         """复检用开放快照（bw=99）：生产装配有意保留 stub——回环短突发喂带宽预算会

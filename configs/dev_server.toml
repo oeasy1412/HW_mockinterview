@@ -1,11 +1,12 @@
 # dev_server.toml —— 数据面 server 配置（单机回环开发档）
-# 03 控制面在同一文件追加 [controlplane]/[probe] 表（顺序写入，勿并发编辑）
+# [controlplane]/[probe] 表顺序追加写入，勿并发编辑
 
 [server]
 host = "127.0.0.1"
 dataplane_port = 9000
 control_port = 9300
 telemetry_port = 9301
+console_port = 10300
 
 [dataplane]
 max_sessions = 1

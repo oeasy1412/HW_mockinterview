@@ -29,7 +29,7 @@ def test_seed_loads_and_is_golden() -> None:
 
 
 def test_seed_direction_gbps() -> None:
-    """1Gbps：pose/asr/score → server/server/client；pose 割值 23.378（基础架构.md §5.2 千兆直连→远程）。"""
+    """1Gbps：pose/asr/score → server/server/client；pose 割值 23.378（千兆直连→远程，见基础架构.md）。"""
     from common.costmodel import solve_min_cut
 
     params = load_params()

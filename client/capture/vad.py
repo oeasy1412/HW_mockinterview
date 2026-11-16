@@ -1,7 +1,9 @@
-"""Silero VAD + 句门控 SentenceGate：状态机 CLOSED --连续 3 块有声(300ms)--> OPEN --连续 5 块静音(500ms tail)--> close，OPEN 超 20s 强制收口（用块 ts_ms）。
+"""Silero VAD + 句门控 SentenceGate：状态机 CLOSED --连续 3 块有声(300ms)--> OPEN --近 8 块中 ≥7 块静音(≈0.8s，容忍 1 块瞬声)--> close，OPEN 超 20s 强制收口（用块 ts_ms）。
 窗口径：512 样本/窗、块 1600 样本滚动凑均值 3.125 窗/块；vad=None 退化为 RMS 阈值（确定性测试路径）。"""
 
 from __future__ import annotations
+
+from collections import deque
 
 import argparse
 import sys
@@ -20,7 +22,8 @@ CHUNK_BYTES = 3200  # 100ms @16k mono s16le
 ENERGY_RMS_THR = 0.01  # vad=None 能量判定阈值（s16le→f32 归一化后 RMS）
 
 OPEN_CHUNKS = 3  # 连续 3 块有声 → open（300ms）
-TAIL_CHUNKS = 5  # 连续 5 块静音 → close（500ms tail）
+TAIL_WINDOW = 8  # 收口滑窗：开口态近 8 块
+TAIL_SILENT = 7  # 其中 ≥7 块静音（容忍 1 块瞬声：呼吸/碰键盘不清零）→ close
 MAX_OPEN_MS = 20_000.0
 
 
@@ -67,7 +70,7 @@ class SentenceGate:
         self._thr = float(thr)
         self._open = False
         self._voiced_run = 0
-        self._silent_run = 0
+        self._tail: deque[bool] = deque(maxlen=TAIL_WINDOW)  # 开口态近 N 块有声/静音
         self._sid = 0  # 0 保留；首个 open → sid=1
         self._open_ts = 0.0
         self._roll = np.zeros(0, dtype=np.float32)  # 跨块滚动余量（<512 样本）
@@ -95,19 +98,19 @@ class SentenceGate:
                     self._open = True
                     self._sid += 1
                     self._open_ts = now
-                    self._voiced_run = self._silent_run = 0
+                    self._voiced_run = 0
+                    self._tail.clear()  # 滑窗只统计开口后的块
                     return VadEvent("open", self._sid, now)
             else:
                 self._voiced_run = 0
+                self._tail.clear()  # 静音块的余波不入滑窗
             return None
-        # OPEN：先判 20s 强制收口，再走 500ms tail
+        # OPEN：先判 20s 强制收口，再走滑窗收口（≥7/8 静音，容忍 1 块瞬声）
         if now - self._open_ts > MAX_OPEN_MS:
             return self._close(now)
-        if voiced:
-            self._silent_run = 0
-            return None
-        self._silent_run += 1
-        if self._silent_run >= TAIL_CHUNKS:
+        self._tail.append(voiced)
+        if len(self._tail) >= TAIL_WINDOW \
+                and sum(self._tail) <= TAIL_WINDOW - TAIL_SILENT:
             return self._close(now)
         return None
 
@@ -115,7 +118,8 @@ class SentenceGate:
 
     def _close(self, ts_ms: float) -> VadEvent:
         self._open = False
-        self._voiced_run = self._silent_run = 0
+        self._voiced_run = 0
+        self._tail.clear()
         return VadEvent("close", self._sid, ts_ms)
 
     def _window_prob(self, win: np.ndarray) -> float:

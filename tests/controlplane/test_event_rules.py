@@ -142,6 +142,19 @@ def test_dev_overload_asr_ewma_and_p95_immediate() -> None:
     assert r.poll_rising_edges() == "EV_DEV_RECOVER:asr"
 
 
+def test_asr_restriction_carries_overloaded_side() -> None:
+    """asr 限制位带过载方向（overload@生效侧）：仲裁据此定逃离方向。"""
+    r = _mk()
+    for i in range(51):
+        r.update(_s(i * 0.1, rtf_ewma=0.95, asr_side="server"))
+    assert r.poll_rising_edges() == "EV_DEV_OVERLOAD:asr"
+    assert r.restrictions()["asr"] == "overload@server"
+    r2 = _mk()
+    r2.update(_s(0.0, rtf_p95=1.2, asr_side="client"))
+    assert r2.poll_rising_edges() == "EV_DEV_OVERLOAD:asr"
+    assert r2.restrictions()["asr"] == "overload@client"
+
+
 def test_dev_overload_score_sentence_streaks() -> None:
     r = _mk()
     r.update(_s(0.0, laya_ms=520.0, laya_over_streak=2))  # 未满 3 句

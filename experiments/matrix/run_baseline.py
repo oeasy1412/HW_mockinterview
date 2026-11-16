@@ -1,4 +1,4 @@
-"""run_baseline.py —— Part A 单机基线 runner（L3 全本地）：启动 client→防假跑探测→聚合 summary.csv→index 行。
+"""run_baseline.py —— 单机基线 runner（L3 全本地）：启动 client→防假跑探测→聚合 summary.csv→index 行。
 --dry-run 生成假 telemetry 走同一聚合路径自测（MOCKINTERV_DRY_RUN=1 等价）。"""
 
 from __future__ import annotations

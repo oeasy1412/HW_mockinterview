@@ -1,13 +1,12 @@
 # server.toml —— server 生产档配置（数据面 + 控制面单文件；单机回环与局域网双机同构）
-# 数据面表由 ImplDataPlane 落地（与 dev_server.toml 同构）；控制面表由 ImplIntegrate 追加。
-# 注意：:8300 唯一属主 = server/__main__.py 的 start_console_http（stdlib）；
-# Gateway 无 HTTP 挂载（集成收官摘除，ServerConfig.console_port 字段已删）。
+# console 端口唯一属主 = server/console_api（外观模式；Gateway 不含任何 HTTP 接缝）。
 
 [server]
 host = "127.0.0.1"
 dataplane_port = 9000
 control_port = 9300
 telemetry_port = 9301
+console_port = 10300
 
 [dataplane]
 max_sessions = 1             # 警示：调大前必须完成三件事（pools 引擎按会话实例化 /
@@ -36,10 +35,8 @@ warm_tiers = ["c0", "c1", "c2"]  # 部署配置，非协议真相（协议目录
 results_dir = "experiments/results"
 
 # ---------------------------------------------------------------- 控制面
-# 决策器在 client 进程（设计裁决）：决策参数与迟滞阈值的唯一配置真相 =
-# configs/client_*.toml [control]（DecisionConfig/Thresholds 直映射，单点见
-# client/control/events.py Thresholds）。server 侧只做 :9300/:9301 中继与遥测汇聚，
-# 无决策参数（原 [controlplane] 对照死表已删——双表必漂移）。
+# 决策器驻 client 进程：决策参数唯一真相 = client_*.toml [control]；
+# server 侧只做 :9300/:9301 命令转发与状态汇总，不持任何决策参数。
 
 [probe]
 alpha = 0.3                  # BWProber EWMA

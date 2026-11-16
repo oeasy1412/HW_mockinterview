@@ -1,4 +1,4 @@
-# E6.2 OBS 虚拟摄像头兜底配置（演示第二/三幕摄头故障时的画面/音频替代）
+# OBS 虚拟摄像头兜底配置（演示第二/三幕摄头故障时的画面/音频替代）
 
 ## 画面兜底（OBS Studio）
 
@@ -10,7 +10,7 @@
 
 ## 音频兜底（免虚拟声卡，规避 VB-Cable 安装风险）
 
-`audio_source = "assets/audio/q1_normal.wav"` 文件流直供（E2.1 录制的 16kHz mono wav）。
+`audio_source = "assets/audio/q1_normal.wav"` 文件流直供（冒烟阶段录制的 16kHz mono wav）。
 
 ## 彩排判定
 
@@ -22,10 +22,10 @@
 ## client_demo_video.toml 要点（与 client_weak.toml 的差异仅三处）
 
 ```toml
-[client.capture]        # 配置节名以模块计划 client 配置 schema 为准
+[client.capture]        # 配置节名以 client 配置 schema 为准
 video_source = "obs"    # camera | obs | 视频路径
 audio_source = "assets/audio/q1_normal.wav"
 skip_capture_check = true
 ```
 
-（该配置文件属模块计划 client 配置 schema 交付面；本文件先钉差异键口径。）
+（该配置文件随 client 配置 schema 交付；本文件先钉差异键口径。）

@@ -1,5 +1,5 @@
 # client_weak.toml —— 弱 PC client 配置（单机回环开发档；初始 placement=L1）
-# 03 控制面的 [control] 表由 ImplIntegrate 联调阶段追加（DecisionConfig/Thresholds 键名即 toml 键名）。
+# [control] 表键名即 DecisionConfig/Thresholds 字段名，直映射。
 
 [client]
 session_label = "dev-loopback"
@@ -48,7 +48,7 @@ tier = "paraformer-large-int8"
 side = "server"
 tier = "laya-322M"
 
-# 控制面 client 半区（D1：决策器在 client 进程）：DecisionConfig 键名直映射。
+# 控制面 client 半区：决策器驻 client 进程，DecisionConfig 键名直映射。
 [control]
 control_url = "ws://127.0.0.1:9300"
 telemetry_url = "ws://127.0.0.1:9301"
@@ -58,10 +58,10 @@ ack_timeout_ms = 2000.0
 cooldown_s = 10.0
 failback_cooldown_s = 30.0
 heartbeat_timeout_s = 3.0
-probe_max_burst_bytes = 1048576  # 千兆直连路径 burst 展宽（D3 短 burst 保护的装配侧补偿）
+probe_max_burst_bytes = 1048576  # 千兆直连路径 burst 展宽（防短 burst 误判）
 
 [control.thresholds]
-# 缺省=Thresholds() 冻结默认（D4 定案 + 待校准位）；此处显式落定稿值便于现场调阅
+# 阈值显式落定稿值便于现场调阅；缺省 = Thresholds() 冻结默认
 bw_l0_down = 6.5
 bw_l0_up = 8.0
 bw_l1_down = 1.2

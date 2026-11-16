@@ -14,7 +14,7 @@ import numpy as np
 
 from common.backends.types import Frame
 from common.codec.jpeg import encode_jpeg
-from common.util.clock import MonoClock
+from common.util.clock import MonoClock, sleep_until
 from common.util.config import resolve_repo_path
 from common.util.logging import get_logger
 
@@ -131,7 +131,7 @@ class CameraWorker(threading.Thread):
             now = self._clock.now_ms()
             if next_t <= now:
                 next_t = now
-            self._sleep_until(next_t)
+            sleep_until(self._halt, self._clock, next_t)
         if cap is not None:
             cap.release()
 
@@ -197,14 +197,6 @@ class CameraWorker(threading.Thread):
         if delta:
             img = cv2.convertScaleAbs(img, alpha=1.0, beta=float(delta))
         return img
-
-    def _sleep_until(self, deadline_ms: float) -> None:
-        """time.sleep 分片节流。Windows 上 Event.wait 粒度 15ms（实测 drift 15%），禁用。"""
-        while not self._halt.is_set():
-            remaining = (deadline_ms - self._clock.now_ms()) / 1000.0
-            if remaining <= 0.0:
-                return
-            time.sleep(min(remaining, 0.05))
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -67,6 +67,7 @@ class SignalSample:
     pose_svr_ms: float | None = None
     laya_svr_ms: float | None = None
     svr_backlog_bytes: int | None = None
+    asr_side: str | None = None  # 采样时 asr 生效侧（限制位方向 overload@side 的来源）
 
 
 EventId = str  # "EV_BW_DOWN"|"EV_BACKLOG"|"EV_BW_UP"|"EV_RTT_UP"|"EV_RTT_DOWN"
@@ -76,12 +77,11 @@ BRANCHES = ("pose", "asr", "score")
 
 
 class _Rule:
-    __slots__ = ("held_since", "latched", "alt_held_since")
+    __slots__ = ("held_since", "latched")
 
     def __init__(self) -> None:
         self.held_since: float | None = None
         self.latched = False
-        self.alt_held_since: float | None = None  # OR 复合条件第二支（asr p95 立即型单独处理）
 
     def reset(self) -> None:
         self.held_since = None
@@ -164,7 +164,7 @@ class EventRules:
         hold("EV_RTT_UP", s.rtt_ms is not None and s.rtt_ms > th.rtt_up_ms, th.rtt_hold_down_s)
         hold("EV_RTT_DOWN", s.rtt_ms is not None and s.rtt_ms < th.rtt_down_ms, th.rtt_hold_up_s)
 
-        # DEV 过载/恢复（弱PC 效果信号；overload 判定只用效果信号，不用 CPU%）
+        # DEV 过载/恢复（效果信号判定，不用 CPU%；asr 的 RTF 采当前生效侧，位值带方向）
         fps_cond = s.fps is not None and s.fps < th.fps_min
         hold("EV_DEV_OVERLOAD:pose", fps_cond, th.fps_hold_down_s)
         hold("EV_DEV_RECOVER:pose", s.fps is not None and s.fps > th.fps_max, th.fps_hold_up_s)
@@ -190,10 +190,11 @@ class EventRules:
             or (s.svr_backlog_bytes is not None and s.svr_backlog_bytes > th.svr_backlog_bytes)
         hold("EV_SVR_OVERLOAD", svr, th.svr_overload_hold_s)
 
-        # 限制位维护：过载置位 / 恢复清位（latch 边沿驱动一次）
+        # 限制位维护：过载置位（asr 位带方向 overload@生效侧，仲裁据此定逃离方向）/ 恢复清位
         for b in BRANCHES:
             if self._rules[f"EV_DEV_OVERLOAD:{b}"].latched and self._restrictions[b] is None:
-                self._restrictions[b] = "overload"
+                self._restrictions[b] = (f"overload@{s.asr_side}"
+                                         if b == "asr" and s.asr_side else "overload")
             if self._rules[f"EV_DEV_RECOVER:{b}"].latched:
                 if self._restrictions[b] is not None:
                     self._restrictions[b] = None

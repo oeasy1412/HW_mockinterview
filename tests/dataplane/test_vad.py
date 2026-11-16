@@ -73,26 +73,51 @@ def test_non_consecutive_voiced_does_not_open() -> None:
     assert d.feed(SINE) is None  # 只凑出 1 连续
 
 
-def test_close_after_five_silent_chunks() -> None:
+def test_close_after_seven_of_eight_silent_window() -> None:
+    """收口滑窗：开口态近 8 块中 ≥7 块静音 → 收口（说完 ~0.8s 出分尾静音）。"""
+    d = _Feed(SentenceGate())
+    for _ in range(3):
+        d.feed(SINE)  # open@200
+    for _ in range(7):
+        assert d.feed(SILENCE) is None  # 滑窗未满 8 块
+    ev = d.feed(SILENCE)
+    assert ev == VadEvent("close", 1, 1000.0)  # open@200 + 8×100ms 滑窗满
+
+
+def test_single_transient_voiced_does_not_block_close() -> None:
+    """抗瞬声：尾静音窗口内夹 1 块瞬声（呼吸/碰键盘）不阻断收口。"""
+    d = _Feed(SentenceGate())
+    for _ in range(3):
+        d.feed(SINE)  # open@200
+    assert d.feed(SILENCE) is None   # ts=300
+    assert d.feed(SILENCE) is None   # ts=400
+    assert d.feed(SILENCE) is None   # ts=500
+    assert d.feed(SINE) is None      # ts=600 瞬声：不清零收口计数
+    for _ in range(3):
+        assert d.feed(SILENCE) is None  # ts=700/800/900
+    ev = d.feed(SILENCE)             # ts=1000 滑窗满：7/8 静音 → 收口
+    assert ev == VadEvent("close", 1, 1000.0)
+
+
+def test_active_speech_keeps_sentence_open() -> None:
+    """持续说话：滑窗内静音不足，永不触发尾静音收口（20s 强制收口另行兜底）。"""
     d = _Feed(SentenceGate())
     for _ in range(3):
         d.feed(SINE)
-    for _ in range(4):
-        assert d.feed(SILENCE) is None
-    ev = d.feed(SILENCE)
-    assert ev == VadEvent("close", 1, 700.0)  # open@200 + 5×100ms tail
+    for _ in range(20):
+        assert d.feed(SINE) is None  # 持续有声不收口
 
 
 def test_sentence_id_increments_on_reopen() -> None:
     d = _Feed(SentenceGate())
     for _ in range(3):
         d.feed(SINE)
-    for _ in range(5):
-        d.feed(SILENCE)  # close sid=1
+    for _ in range(8):
+        d.feed(SILENCE)  # 滑窗满 → close sid=1
     assert d.feed(SINE) is None
     assert d.feed(SINE) is None
     ev = d.feed(SINE)
-    assert ev == VadEvent("open", 2, 1000.0)  # 第二句 sid=2（连续递增）
+    assert ev == VadEvent("open", 2, 1300.0)  # 第二句 sid=2（连续递增）
 
 
 def test_force_close_after_20s() -> None:

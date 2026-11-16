@@ -1,10 +1,5 @@
 """UiEventBus 跨线程 publish 桥（call_soon_threadsafe）+ 满队列丢最旧。
-
-背景：worker 线程直投 asyncio.Queue——put_nowait 经外线程 set_result 唤醒等待方，
-不写 loop self-pipe，loop 在 poll 中等待时消费端滞留到外部事件才醒（丢唤醒）；
-本组用例消费者先挂起（loop 入 poll）再收并发写入，限时送达断言在修复前超时红、
-修复后毫秒级绿。
-"""
+worker 线程直投 asyncio.Queue 不写 loop self-pipe 会丢唤醒；本组用例复现该时序（修复前超时红）。"""
 
 from __future__ import annotations
 
@@ -48,9 +43,7 @@ async def test_cross_thread_publish_delivers_via_loop() -> None:
 
 
 async def test_cross_thread_publish_goes_through_loop_bridge() -> None:
-    """桥接语义的可观测差异：worker 返回（帧已交给 loop 就绪队列）而 loop 尚未
-    转身时，帧必须尚未入订阅队列；loop 转身后送达。若有人改回跨线程直投
-    （asyncio 线程不安全），本用例在 join 后立即红。"""
+    """桥接语义回归：worker 返回（帧已交 loop 就绪队列）而 loop 未转身时，帧不得入订阅队列；改回跨线程直投则本用例红。"""
     bus = UiEventBus()
     q = bus.subscribe()
     await _prime(bus, q)

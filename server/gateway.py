@@ -1,5 +1,5 @@
 """Gateway —— 三端口事件循环宿主：:9000 数据面 + :9300 控制 + :9301 遥测。
-:8300（console + API）唯一属主 = console_api，本模块不监听任何 HTTP 端口。
+:10300（console + API）唯一属主 = console_api，本模块不监听任何 HTTP 端口。
 """
 # 铁律：限速只施加于 :9000 媒体流；:9300/:9301 永不限速——弱网下观测与决策通道必须存活。
 
@@ -35,6 +35,7 @@ class ServerConfig:
         self.dataplane_port: int = int(server.get("dataplane_port", 9000))
         self.control_port: int = int(server.get("control_port", 9300))
         self.telemetry_port: int = int(server.get("telemetry_port", 9301))
+        self.console_port: int = int(server.get("console_port", 10300))
         dp = raw.get("dataplane", {})
         self.max_sessions: int = int(dp.get("max_sessions", 1))
         m = raw.get("models", {})

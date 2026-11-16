@@ -44,8 +44,8 @@ def test_materialize_bw_band_drives_pose_tier():
              side="client", tier="rubric")},
         Reason.EV_FAILBACK, 0, "L3")
     env.hub._snap = _snap(bw=10.0)
-    env.fsm.pending_eval = "EV_PERIODIC"
-    env.fsm._enter("EVALUATING", "EV_PERIODIC")
+    env.fsm.pending_eval = "EV_BW_UP"  # 事件驱动才全量重解（周期兜底只做约束核查）
+    env.fsm._enter("EVALUATING", "EV_BW_UP")
     env.fsm.step()
     assert len(env.patches) == 1
     p = env.patches[0]
@@ -71,8 +71,8 @@ def test_materialize_l3_all_local():
          "score": Assignment(
              side="server", tier="laya-322M")},
         Reason.EV_PERIODIC, 0, "L0")
-    env.fsm.pending_eval = "EV_PERIODIC"
-    env.fsm._enter("EVALUATING", "EV_PERIODIC")
+    env.fsm.pending_eval = "EV_BW_DOWN"  # 事件驱动才全量重解
+    env.fsm._enter("EVALUATING", "EV_BW_DOWN")
     env.fsm.step()
     assert len(env.patches) == 1
     p = env.patches[0]
@@ -88,8 +88,8 @@ def test_materialize_pose_client_c1_band():
     from .test_fsm import _Env
     env = _Env(solve=lambda s: _sol("client", "server", "server"))
     env.hub._snap = _snap(bw=2.0)  # >0.5 且 ≤4 → L2 频带
-    env.fsm.pending_eval = "EV_PERIODIC"
-    env.fsm._enter("EVALUATING", "EV_PERIODIC")
+    env.fsm.pending_eval = "EV_BW_DOWN"  # 事件驱动才全量重解
+    env.fsm._enter("EVALUATING", "EV_BW_DOWN")
     env.fsm.step()
     assert len(env.patches) == 1  # 与 L0 现状必有 diff
     p = env.patches[-1]

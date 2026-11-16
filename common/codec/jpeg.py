@@ -18,7 +18,7 @@ class JpegPreset:
 
 
 PRESET_FULL = JpegPreset(640, 480, 70)  # 锚点 45.6KB/帧（smoke 实测），30fps≈10.9 Mbps
-PRESET_HALF = JpegPreset(320, 240, 70)  # 锚点 17.8KB/帧，15fps≈2.1 Mbps（C3 预设）
+PRESET_HALF = JpegPreset(320, 240, 70)  # 锚点 17.8KB/帧，15fps≈2.1 Mbps（半分辨率联动预设）
 
 
 def encode_jpeg(frame_bgr: np.ndarray, quality: int = 70) -> bytes:

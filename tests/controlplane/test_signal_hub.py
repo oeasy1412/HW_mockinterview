@@ -104,8 +104,8 @@ def test_bw_ewma_from_probe_and_fresh_fallback() -> None:
     assert hub.bw_ewma() == pytest.approx(0.3 * 2.3 + 0.7 * 2.1, rel=1e-3)
     assert hub.bw_effective() == hub.bw_ewma()
     hub2 = SignalHub(placement_provider=_placement, clock=_Clock())
-    hub2.on_probe(None, 0.8, False)  # 无 burst → 被动兜底
-    assert hub2.bw_effective() == pytest.approx(0.8)
+    hub2.on_probe(None, 0.8, False)  # 无 fresh burst：passive 是媒体占用量不是容量，不进决策
+    assert hub2.bw_effective() is None
 
 
 def test_backlog_primary_secondary_freshness() -> None:

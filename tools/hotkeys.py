@@ -1,26 +1,5 @@
-"""tools/hotkeys.py —— 演示全局热键（pynput GlobalHotKeys，免管理员，浏览器失焦仍生效）。
-
-一切命令经 server:9300 下发（与控制台按钮同一路径——热键只是免鼠标的冗余触发器）；
-ttl_s 到期自动回落是安全网（演示员忘按 F10 也不至于卡死档位）。
-
-| 键  | 命令                                   | 演示锚点        |
-|-----|----------------------------------------|-----------------|
-| F1  | FORCE_TIER L0 ttl 300                  | 第三幕 00:00 初始态 |
-| F2  | FORCE_TIER L1                          | —               |
-| F3  | FORCE_TIER L2                          | —               |
-| F4  | FORCE_TIER L3                          | —               |
-| F5  | INJECT_WEAK_NET net_20m                | 第二幕切分对比    |
-| F6  | INJECT_WEAK_NET net_5m                 | 00:20 限 6Mbps 用 inject.py --rate-mbps 6 |
-| F7  | INJECT_WEAK_NET net_1m                 | 01:00           |
-| F8  | INJECT_WEAK_NET rate 0.05（近似断流）  | 01:30           |
-| F9  | INJECT_WEAK_NET net_lag200             | RTT 演示（加映） |
-| F10 | 清除全部注入                           | 02:30 恢复      |
-| ESC×2（1s 内连按两次）| 退出进程             | —               |
-
-用法：
-  ...\\python.exe tools\\hotkeys.py --control ws://127.0.0.1:9300 [--map 热键表.json]
-环境变量 MOCKINTERV_DRY_RUN=1：只打印命令 JSON 不连接（联调前自测）。
-"""
+"""演示全局热键（pynput）：F1~F4 FORCE_TIER L0~L3、F5~F9 弱网注入、F10 清除、ESC×2 退出；命令经 :9300 下发，ttl 到期自动回落。
+用法：python tools\\hotkeys.py --control ws://127.0.0.1:9300；MOCKINTERV_DRY_RUN=1 只打印命令不连接（联调自测）。"""
 
 from __future__ import annotations
 

@@ -153,6 +153,24 @@ def test_summary_window_rollup(tmp_path) -> None:
     assert d["n_epoch_reject"] == "1"
 
 
+def test_summary_bw_probe_none_ewma_skipped(tmp_path) -> None:
+    """bw_probe 带宽未测得时 ewma_mbps=None：跳过采样不崩溃（回归：float(None) 致 sink 每秒报错）。"""
+    from common.schema.telemetry import TelemetryEvent
+
+    def ev_at(kind, value, ts_ms):
+        return TelemetryEvent(seq=0, ts_ms=ts_ms, wall_ts_ms=ts_ms, side="client",
+                              kind=kind, value=value)
+
+    agg = SummaryAggregator(tmp_path)
+    agg.on_event(ev_at("net.bw_probe", {"ewma_mbps": 2.0}, 1000))
+    agg.on_event(ev_at("net.bw_probe", {"ewma_mbps": None}, 2000))
+    agg.on_event(ev_at("net.bw_probe", {"ewma_mbps": 4.0}, 3000))
+    agg.close()
+    with (tmp_path / "summary.csv").open(encoding="utf-8") as f:
+        rows = list(csv.DictReader(f))
+    assert float(rows[0]["bw_mean_mbps"]) == pytest.approx(3.0)  # None 未混入窗口
+
+
 def test_jsonl_append_autobegin(tmp_path) -> None:
     w = JsonlWriter(tmp_path)
     w.append(_ev("host.cpu_pct", 3.0))  # 未 BEGIN → 自动 run_id

@@ -1,4 +1,4 @@
-# 20 Mbps 档（D4: L0↔L1 迟滞升界 8Mbps 之上的富余档）
+# 20 Mbps 档（L0↔L1 迟滞升界 8Mbps 之上的富余档）
 [weaknet]
 target = "media"
 rate_mbps = 20

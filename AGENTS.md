@@ -6,7 +6,7 @@
 
 - 解释器一律绝对路径：`D:\mockinterview\.venv\Scripts\python.exe`（py launcher 已损坏）
 - 测试：`.venv\Scripts\python.exe -m pytest -q`（全量 ≈65s；改动后必须跑通再交付）
-- 启动顺序：server → client → 浏览器（控制台 :8300，考生 UI :8800）；重启 client 即可让代码生效
+- 启动顺序：server → client → 浏览器（控制台 :10300，考生 UI :8800）；重启 client 即可让代码生效
 - 仓库必须在 ASCII 路径（mediapipe C++ 读不了中文路径）
 
 ## 注释规范（硬性，交老师前逐条自检）

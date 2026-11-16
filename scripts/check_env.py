@@ -1,4 +1,4 @@
-"""check_env.py —— 八项环境自检（锁定端口 8300/8800/9000/9300/9301）；任何 FAIL 退出码 1 阻断启动。
+"""check_env.py —— 八项环境自检（锁定端口 10300/8800/9000/9300/9301）；任何 FAIL 退出码 1 阻断启动。
 用法：...\\python.exe scripts\\check_env.py --role server [--peer 192.168.50.2] [--json]
 """
 
@@ -216,7 +216,7 @@ def check_5_peer(c: Checker, peer: str | None) -> None:
 def check_6_ratelimit_whitelist(c: Checker) -> None:
     problems: list[str] = []
     # (a) 端口常量与排除名单断言
-    if MEDIA_DATA_PORT != 9000 or EXEMPT_PORTS != {8300, 8800, 9300, 9301}:
+    if MEDIA_DATA_PORT != 9000 or EXEMPT_PORTS != {10300, 8800, 9300, 9301}:
         problems.append(f"policy 常量异常: media={MEDIA_DATA_PORT} exempt={sorted(EXEMPT_PORTS)}")
     for p in sorted(EXEMPT_PORTS):
         try:
@@ -259,7 +259,7 @@ def check_6_ratelimit_whitelist(c: Checker) -> None:
     if problems:
         c.add("FAIL", 6, "ratelimit whitelist: " + "; ".join(problems))
     else:
-        c.add("PASS", 6, "ratelimit whitelist ok (media only, 9300/9301/8300/8800 excluded)")
+        c.add("PASS", 6, "ratelimit whitelist ok (media only, 9300/9301/10300/8800 excluded)")
 
 
 def check_7_capture(c: Checker, skip: bool) -> None:

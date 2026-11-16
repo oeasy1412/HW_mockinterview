@@ -1,8 +1,5 @@
-"""AsrEngine 真实模型测试（冒烟基线 0.wav）。
-
-基线转写："昨天是 monday today is 零八二 the day after tomorrow 是星期三"（10.05s 16k mono s16）。
-module 级 recognizer fixture：sherpa int8 权重每档只加载一次，多引擎实例共享。
-"""
+"""AsrEngine 真实模型测试（冒烟基线 0.wav：10.05s 16k mono s16）。
+module 级 recognizer fixture：sherpa int8 权重每档只加载一次，多引擎实例共享。"""
 
 from __future__ import annotations
 
@@ -129,11 +126,8 @@ def test_sid_strictly_increasing_across_reset(paraformer_rec: SherpaRecognizer) 
 
 
 def test_opus_decode_path(paraformer_rec: SherpaRecognizer) -> None:
-    """opus 链路：wav 3s → OpusEncoder → 100ms 组包（5×20ms）→ codec="opus" → 有效文本。
-
-    3s 而非 2s：0.wav 前 2s 纯 pcm 直喂也只出"昨天是"（首 partial 时延），3s 起
-    pcm="昨天是 monday"、opus="昨天是 mon"（opus 压缩代价），均过 len>4 门槛。
-    """
+    """opus 链路：wav → OpusEncoder 100ms 组包 → codec="opus" 仍出有效文本。
+    取 3s 因前 2s 直喂只出首 partial（首包时延），opus 路径另有压缩代价。"""
     sr, pcm = read_wav_s16(WAV_PATH)
     encoder = OpusEncoder()
     packets = encoder.encode(pcm[: sr * 3].tobytes()) + encoder.flush()
@@ -171,9 +165,7 @@ def test_zipformer_nonempty_partial(zipformer_rec: SherpaRecognizer) -> None:
     assert final.final and final.text
 
 
-# ===========================================================================
 # AsrHost 队列路径：worker + 无界无损队列；假引擎保证确定性（不加载真实模型）
-# ===========================================================================
 
 import time as _time
 

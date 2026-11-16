@@ -16,4 +16,5 @@ models/*
 !models/manifest.json
 
 # 运行日志不入库
+logs/
 *.err

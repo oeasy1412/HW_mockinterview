@@ -1,4 +1,4 @@
-"""T11 单测：/api/snapshot 契约字段集 + fsm_provider 异常 → 503 + /healthz + 静态页。"""
+"""控制台 API 测试：/api/snapshot 契约字段集 + fsm_provider 异常 → 503 + /healthz + 静态页。"""
 
 from __future__ import annotations
 

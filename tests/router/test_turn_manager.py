@@ -42,3 +42,17 @@ def test_on_advance_clears_state() -> None:
     tm.on_sentence("第一句。", 1000.0)
     tm.on_advance()
     assert tm.tick(999_999.0) is False  # 清零后空闲不切（answered=False 保护）
+
+
+def test_score_green_advances_only_for_current_rubric() -> None:
+    """绿色切题：均分 ≥3.5 且未偏题且评分属于当前题；旧题迟到回流不切（防跳题）。"""
+    tm = TurnManager()
+    good = {"对策质量": 3.8, "要点覆盖": 3.6}
+    mid = {"对策质量": 3.0}
+    assert tm.on_score("civil_1", "civil_1", good, False) is True
+    tm.on_advance()
+    assert tm.on_score("civil_1", "civil_1", mid, False) is False  # 非绿
+    assert tm.on_score("civil_1", "civil_1", good, True) is False  # 偏题不切
+    assert tm.on_score("civil_0", "civil_1", good, False) is False  # 旧题回流不切
+    tm.on_advance()
+    assert tm.on_score("civil_1", "civil_1", {}, False) is False  # 空分不切

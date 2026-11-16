@@ -7,6 +7,7 @@ from __future__ import annotations
 import atexit
 import json
 import os
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -104,14 +105,10 @@ class JsonlWriter:
         self._dirty = True
 
     def flush_if_due(self) -> None:
-        import time
-
         if self._dirty and time.monotonic() - self._last_flush >= FLUSH_INTERVAL_S:
             self.flush()
 
     def flush(self) -> None:
-        import time
-
         if self._fh is not None and self._dirty:
             self._fh.flush()
             self._dirty = False

@@ -1,7 +1,7 @@
-# 不限速对照档（D4 迟滞: L0↔L1 边界 6.5/8 Mbps 的对照基线）
+# 不限速对照档（L0↔L1 边界 6.5/8 Mbps 迟滞的对照基线）
 # rate_mbps=0 + 无延迟/丢包 → run_matrix 跳过注入（真·裸链路）
 [weaknet]
-target = "media"      # 铁律 ADR-C3：限速只允许作用于数据面 :9000
+target = "media"      # 铁律：限速只允许作用于数据面 :9000
 rate_mbps = 0
 latency_ms = 0
 jitter_ms = 0

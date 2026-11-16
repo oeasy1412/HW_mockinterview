@@ -33,7 +33,7 @@ function onSnapshot(s) {
   $("state").textContent = "state=" + s.state;
   $("state").className = "badge st-" + s.state;
   $("conn").textContent = (s.client_connected ? "◉9300 " : "○9300 ") +
-    (telUp ? "◉9301 " : "○9301 ") + (httpUp ? "◉8300" : "○8300");
+    (telUp ? "◉9301 " : "○9301 ") + (httpUp ? "◉10300" : "○10300");
   updateSwimlane(swimNodes, s.assignments || {}, thresholds);
   updateSrvShade(document.querySelector("#swim"), s.tier);
 }

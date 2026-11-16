@@ -1,4 +1,4 @@
-"""common.schema — placement / control / telemetry 全部公开名。"""
+"""common.schema — 线模型单点定义，client/server 两端口径一致：placement / control / telemetry 全部公开名。"""
 
 from .control import (
     AckMsg,

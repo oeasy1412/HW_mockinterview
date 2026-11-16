@@ -1,8 +1,5 @@
-"""评分支路：RuleBackend 全分支（确定性/边界/契约对齐）+ LayaScorer 真实模型 + 工厂。
-
-真实模型 fixture 为 module 级：冷加载 ~9-30s（视 CPU 争用）每会话一次；单题前向预算
-160-200ms（smoke 基线 167.9ms@8 线程空闲机）。
-"""
+"""评分支路测试：RuleBackend 全分支（确定性/边界/契约对齐）+ LayaScorer 真实模型 + 工厂。
+真实模型 fixture 为 module 级（冷加载一次）；单题前向预算 160-200ms（smoke 基线 167.9ms）。"""
 
 from __future__ import annotations
 
@@ -21,8 +18,7 @@ GOOD_ANSWER = (
     "缺点是有时过于追求细节，我通过给任务设定时间盒来改进，目前交付效率已明显提升。"
 )
 OFF_TOPIC_ANSWER = "今天天气真不错"
-COMMUNITY_LABELS = {"党建引领", "群众自治", "技术赋能"}  # civil-v1-community 条目
-DEFAULT_LABELS = {"个人素质", "团队协作", "解决问题"}  # default 兜底条目
+INTERVIEW_LABELS = {"优点", "缺点", "改进"}  # interview-v1-strengths-weaknesses 条目（default:true 兜底）
 
 
 class TestRuleBackend:
@@ -102,42 +98,35 @@ class TestLayaScorer:
     """真实推理：映射键名以冒烟/实测输出为准（要点.choice / 维度分.score / 偏题.noul）。"""
 
     def test_good_answer_full_mapping(self, laya: LayaScorer) -> None:
-        r = laya.score(GOOD_ANSWER, "civil-v1-community")
+        r = laya.score(GOOD_ANSWER, "interview-v1-strengths-weaknesses")
         assert r.engine == "laya-322M"
         assert r.sentence_id == 0
-        assert len(r.choice) == 1 and r.choice[0] in COMMUNITY_LABELS
+        assert len(r.choice) == 1 and r.choice[0] in INTERVIEW_LABELS
         raw = laya.last_raw["answers"]
         # 键名固化：choice/score/noul + probabilities（映射所依赖的实测结构）
         assert "choice" in raw["要点"] and "probabilities" in raw["要点"]
         assert "score" in raw["维度分"] and "probabilities" in raw["维度分"]
         assert "noul" in raw["偏题"]
         probs = raw["要点"]["probabilities"]
-        assert set(probs) == COMMUNITY_LABELS
+        assert set(probs) == INTERVIEW_LABELS
         assert abs(sum(probs.values()) - 1.0) < 1e-2  # 概率分布和 ≈1
         assert 1.0 <= r.score["对策质量"] <= 5.0  # 维度分 0-4 → +1 映射
         assert r.off_topic is False
         assert 0.0 <= r.confidence <= 1.0
 
     def test_last_infer_ms_recorded(self, laya: LayaScorer) -> None:
-        laya.score(GOOD_ANSWER, "civil-v1-community")
+        laya.score(GOOD_ANSWER, "interview-v1-strengths-weaknesses")
         assert laya.last_infer_ms > 0.0
-        # smoke 基线单题 168ms；三题合一 438ms。1.5s 阈值在批末全量并发下实测假失败
-        # （附录 A：3 跑 2 败 2141-2337ms；b1 批末门禁再实测 1662ms）——放宽到 3s
-        # 硬上限，仅拦截"推理未记录/数量级回退"的真回归
+        # 1.5s 阈值在批末全量并发下实测假失败，放宽到 3s 只拦"推理未记录/数量级回退"真回归
         assert laya.last_infer_ms < 3000.0
 
     def test_unrelated_answer_off_topic_mapping(self, laya: LayaScorer) -> None:
-        """无关答案：noul 阈值映射按公式核对。
-
-        实测备注：322M 零样本 noul 头对本域系统性给 ~0（6 个无关候选 0.0000-0.0660），
-        "今天天气真不错" noul=0.0012 → off_topic=False；偏题判定的确定性兜底由
-        RuleBackend 关键词层承担（dispatcher fallback / english fallback 路径，
-        见 test_dispatcher 的 test_timeout_fallback_internal_rule）。
-        """
-        r = laya.score(OFF_TOPIC_ANSWER, "civil-v1-community")
+        """无关答案：noul 阈值映射按公式核对，阈值取条目自身。
+        零样本 noul 头对本域系统性给 ~0，偏题判定的确定性兜底由 RuleBackend 关键词层承担。"""
+        r = laya.score(OFF_TOPIC_ANSWER, "interview-v1-strengths-weaknesses")
         noul = laya.last_raw["answers"]["偏题"]["noul"]
-        thr = laya._rubrics.get("civil-v1-community")["off_topic_threshold"]
-        assert r.off_topic == (noul > thr)  # 映射公式（两套题阈值均 0.5）
+        thr = laya._rubrics.get("interview-v1-strengths-weaknesses")["off_topic_threshold"]
+        assert r.off_topic == (noul > thr)  # 映射公式核对，阈值取条目自身
         assert 0.0 <= noul <= 1.0
 
     def test_english_routes_to_rule_fallback(self, laya: LayaScorer) -> None:
@@ -145,7 +134,7 @@ class TestLayaScorer:
         r = laya.score(
             "I would highlight my strength in data analysis and share how I improved my "
             "attention-to-detail weakness with time-boxing.",
-            "civil-v1-community",
+            "interview-v1-strengths-weaknesses",
         )
         assert r.engine == "rubric"  # 英文检查点未本地重定向 → 关键词兜底
         assert laya.english_fallback == before + 1
@@ -155,10 +144,10 @@ class TestLayaScorer:
     def test_unknown_rubric_falls_back_to_default(self, laya: LayaScorer) -> None:
         store = RubricStore(RUBRIC_FILE)
         default = store.get("no-such-rubric")
-        assert default["rubric_id"] == "default"  # miss → default 条目优先（无 default 才落插入序首项）
+        assert default["rubric_id"] == "interview-v1-strengths-weaknesses"  # miss → default:true 条目兜底（无则落第一题）
         r = laya.score(GOOD_ANSWER, "no-such-rubric")
         assert r.engine == "laya-322M"
-        assert len(r.choice) == 1 and r.choice[0] in DEFAULT_LABELS
+        assert len(r.choice) == 1 and r.choice[0] in INTERVIEW_LABELS
         assert 1.0 <= r.score["对策质量"] <= 5.0
 
     def test_reset_is_noop_interface(self, laya: LayaScorer) -> None:
@@ -186,7 +175,7 @@ class TestLocalScoreBackend:
     def test_laya_tier_delegates(self, local_laya_backend: LocalScoreBackend) -> None:
         assert local_laya_backend.tier == "laya-322M"
         assert local_laya_backend.engine == "laya-322M"
-        r = local_laya_backend.score(GOOD_ANSWER, "civil-v1-community")
+        r = local_laya_backend.score(GOOD_ANSWER, "interview-v1-strengths-weaknesses")
         assert r.engine == "laya-322M"
-        assert r.choice[0] in COMMUNITY_LABELS
+        assert r.choice[0] in INTERVIEW_LABELS
         local_laya_backend.warmup()  # 透传幂等

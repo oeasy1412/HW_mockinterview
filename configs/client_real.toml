@@ -14,7 +14,7 @@ fps = 30
 jpeg_quality = 70
 
 [mic]
-device = 1              # 真麦克风（枚举索引 1）；0 = Microsoft Sound Mapper
+device = 1  # 真麦克风（枚举索引 1）
 # wav = 不需要（真设备模式不读 wav）
 
 [link]
@@ -26,12 +26,13 @@ uplink_bucket_mbps = 0.0
 host = "127.0.0.1"
 port = 8800
 
-# 初始 placement = L3 全本地（pose c1@client 30fps 640x480 / asr zipformer@client / score rubric@client）
-# 弱网/切换实验由控制台 FORCE_TIER / INJECT_WEAK_NET 驱动，见基础架构第5章
+# 初始 placement = 混合形态（pose 本地 c1@30fps 640x480 / asr server paraformer-large / score 本地 laya-322M；
+# tier 标注 "L2" 仅示意，执行真相 = assignments；rubric 仅作评分兜底，不作默认）
+# 弱网/切换实验由控制台 FORCE_TIER / INJECT_WEAK_NET 驱动
 # 部署初值，非协议真相：档位目录单点 = common/schema/placement.py（POSE_TIER/ASR_TIER/SCORE_TIER）
 [placement]
 epoch = 1
-tier = "L3"
+tier = "L2"
 reason = "EV_PERIODIC"
 origin_ts_ms = 0.0
 
@@ -43,12 +44,12 @@ fps = 30
 preset = "640x480"
 
 [placement.assignments.asr]
-side = "client"
-tier = "zipformer-zh-14M-int8"
+side = "server"
+tier = "paraformer-large-int8"
 
 [placement.assignments.score]
 side = "client"
-tier = "rubric"
+tier = "laya-322M"
 
 [control]
 control_url = "ws://127.0.0.1:9300"

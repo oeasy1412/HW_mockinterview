@@ -171,7 +171,11 @@ class SignalHub:
         except Exception:
             return None
 
-    # ---- 心跳判定（EV_SVR_DEAD 判据；client 观测 server 活性，ADR-C1） ----
+    def asr_active_side(self) -> str | None:
+        """asr 当前生效侧（供决策采样：限制位方向 overload@side 的来源）。"""
+        return self._active_side("asr")
+
+    # ---- 心跳判定（EV_SVR_DEAD 判据：client 观测 server 活性） ----
 
     @property
     def heartbeat_dead(self) -> bool:
@@ -212,11 +216,9 @@ class SignalHub:
         return self._bw.value
 
     def bw_effective(self) -> float | None:
-        """burst 过期（无 fresh burst）回退被动兜底。"""
-        v = self._bw.value
-        if v is not None:
-            return v
-        return self._probe_passive or None
+        """有效带宽 = burst 探测 EWMA（容量口径）；无 fresh burst → None，无测量不决策。
+        passive 发送速率是媒体占用量不是链路容量（回环恒 ≈0.05），作带宽会把自动档钉死全本地。"""
+        return self._bw.value
 
     def fps(self) -> float | None:
         if self._active_side("pose") != "client":
@@ -287,7 +289,7 @@ class SignalHub:
         bl = self.backlog()
         return MonitorSnapshot(
             rtt_ewma_ms=self.rtt_ewma() or 0.0,
-            bw_ewma_mbps=self.bw_effective() or 0.0,
+            bw_ewma_mbps=self.bw_effective(),
             backlog_bytes=bl[1] if bl else 0,
             branch={
                 "pose": BranchLoad(L_local_ms=pose_c or 0.0, L_remote_ms=pose_s or 0.0,

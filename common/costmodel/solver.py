@@ -1,4 +1,4 @@
-"""min-cut 建图与求解（ADR-C5 内核：纯延迟最优，不懂业务；迟滞/质量仲裁归 client.rule_shell 外壳）。"""
+"""最小割（图割）建图与求解内核：割代价即支路总延迟，纯成本不懂业务；迟滞/质量仲裁归 client.rule_shell 决策外壳。"""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from .params import BranchParams, CostParams
 
 S, T = "client", "server"  # 源=客户端锚点，汇=服务器锚点
 
-INF_COST = 1e9  # 未知/零带宽 → 跨端边代价视为无穷（安全侧：一切留本地，ADR-C5 外壳语义）
+INF_COST = 1e9  # 未知/零带宽 → 跨端边代价视为无穷：最小割安全侧收敛全本地
 
 
 def c_ij_ms(n_bytes: float, bw_bps: float) -> float:
@@ -32,7 +32,7 @@ class MonitorSnapshot(BaseModel):
     """决策器监测输入（字段已与控制面线模型对齐）。"""
 
     rtt_ewma_ms: float = 0.0
-    bw_ewma_mbps: float  # 数据面主动探测 EWMA
+    bw_ewma_mbps: float | None  # 数据面主动探测 EWMA；None=容量未测得（决策入口挂起，内核不消费 None）
     backlog_bytes: int = 0
     branch: dict[Branch, BranchLoad] = {}  # 缺省支路回落 params 内置 L/R
 
@@ -59,7 +59,7 @@ def build_branch_graph(
     R_ms: Mapping[str, float] | None = None,
     inf_cost: float = INF_COST,
 ) -> nx.DiGraph:
-    """按基础架构.md §5.2 建图：s→i 容量（forced 置 INF 否则 R_i）、i→t（否则 L_i）、数据边双向 C_ij；割 s→i 即 i 落 server。"""
+    """支路 DAG 建图：s→i 容量 R_i（forced/禁远程置 INF）、i→t 容量 L_i、数据边双向 C_ij；最小割 s 侧集即落 client 的节点。"""
     L = dict(L_ms) if L_ms else {}
     R = dict(R_ms) if R_ms else {}
     g = nx.DiGraph()

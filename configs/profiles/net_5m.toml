@@ -1,4 +1,4 @@
-# 5 Mbps 档（L1↔L2 迟滞 <1.2/>4 的主战场；OPT-5-weak 为关键 cell ×3）
+# 5 Mbps 档（L1↔L2 迟滞带 <1.2/>4Mbps 的主战场）
 [weaknet]
 target = "media"
 rate_mbps = 5

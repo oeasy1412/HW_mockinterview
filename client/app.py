@@ -1,7 +1,5 @@
-"""client 进程全装配（单进程回环与双机部署同一份代码）。
-组件链：采集→BranchRouter←DataPlaneLink(:9000)；控制面=TelemetryClient(:9301)+SignalHub+EventRules+DecisionFSM+Executor/SafetyValve+ControlLink(:9300)；UI :8800。
-线程布局：主 asyncio loop 跑遥测/控制/探针/UI；FSM 线程 100ms tick 串行消化 patch/命令；采集/pose/音频泵各一线程。
-关键缝：placement/epoch 正确性依赖"FSM patch 全部串行在 FSM 线程"约定；router 写全程 RLock；违例仅 valve 回调（单属性 GIL 原子）。"""
+"""client 进程装配根（组合根）：采集→BranchRouter←:9000；控制平面 TelemetryClient/EventRules/DecisionFSM/Executor/SafetyValve(:9300/:9301)；UI :8800。
+线程约定（关键缝）：FSM patch 全部串行于 FSM 线程（placement/epoch 正确性依赖）；主 loop 跑遥测/控制/UI，采集与音频泵各一线程。"""
 
 from __future__ import annotations
 
@@ -111,9 +109,7 @@ class _LinkShaper:
         if latency_ms > 0 or jitter_ms > 0 or loss_pct > 0:
             self.stats["unsupported_ignored"] += 1
         if rate_mbps is not None and rate_mbps > 0:
-            # 运行时守卫：限速只许挂数据面 :9000（铁律 ADR-C3；check_env
-            # 静态扫描之外的兜底——新增第二条发送路径时此处硬拦）。URL 无显式
-            # 端口视为非 9000，拒绝。
+            # 运行时守卫（铁律）：限速只许挂数据面 :9000；URL 无显式端口视为非 9000，拒绝。
             _port = urlsplit(self._link.url).port
             assert_media_only(_port if _port is not None else 0)
             if self._link.bucket is None:
@@ -246,9 +242,8 @@ class ClientApp:
         # score 句边界切换的远端提交
         self.router.configure_score_remote(self._make_remote_submit())
 
-        # ---- 控制面：决策器（client 进程，ADR-C1）+ 执行器 + 安全阀 + 控制链路 ----
-        # patch 出口走队列：FSM._emit_patch 只入队，FSM 线程同 tick 应用 + on_ack
-        # （若在 emit_patch_fn 内同步回调 on_ack，会被其后的 _enter(SWITCHING) 覆盖）
+        # ---- 控制平面（监测→决策→执行）：决策器驻 client 进程 + 执行器 + 安全阀 + 控制链路 ----
+        # patch 走队列：FSM 线程同 tick 应用 + on_ack（emit 内同步回调会被随后的 _enter(SWITCHING) 覆盖）
         self.fsm = DecisionFSM(
             self.hub, self._rules,
             solve=lambda snap: solve_min_cut(snap, self._params),
@@ -266,16 +261,10 @@ class ClientApp:
         self.executor.adopt(self._initial)
         # NEXT_QUESTION（题库轮换）落地回调：控制台/热键命令经 :9300 中继到此
         self.executor.next_question_handler = self._on_next_question
-        # 安全阀生效 → FSM epoch/placement 同步（钩子 decider.on_valve_applied
-        # 已有单测；此处是生产唯一接线点）。回调在 asyncio loop 线程写 fsm.epoch/placement
-        # ——单属性赋值 GIL 原子，风险级别与既有 lambda provider 相同（见上方线程矩阵）
+        # 安全阀生效 → FSM epoch/placement 同步（生产唯一接线点）；loop 线程单属性赋值 GIL 原子。
         self.executor.on_valve_applied = self.fsm.on_valve_applied
-        # 装配缝说明：执行器复检是「命令合法性守卫」而非决策重跑；回环上短 burst
-        # 保护使 bw 恒回退 passive 媒体速率
-        # （≈0.05Mbps），喂进 BUDGET 复检会把合法命令误判 violates_BUDGET/ARBIT →
-        # nack 风暴。保留内建开放快照（bw=99），决策器仍用真实 hub 快照求解。
-        # 勿解开下行注释——立刻 nack 风暴：
-        # self.executor._snapshot_stub = self.hub.snapshot
+        # 装配缝：执行器复检是命令合法性守卫而非决策重跑；回环 bw 恒回退 passive 低速率，
+        # 喂真实 hub 快照会误判 BUDGET/ARBIT → nack 风暴。勿换用：self.executor._snapshot_stub = self.hub.snapshot
         self.valve = SafetyValve(self.executor, timeout_s=dec.heartbeat_timeout_s,
                                  clock=self.clock)
 
@@ -284,9 +273,7 @@ class ClientApp:
                                  clock=self.clock)
 
         # ---- 监测器其余件 ----
-        # burst 上限可配：回环/千兆路径 16-128KB 在 <5ms 内到齐，被 BWProber 的
-        # 短 burst 保护丢弃 → 永测不到 bw。加大上限后 burst 经链路 drain（≤8 帧/wake）
-        # 自然展宽到 >5ms，测得的是 drain/桶受限的真实吞吐下界。
+        # burst 上限可配：回环短 burst 会被保护丢弃，加大后经链路 drain 展宽，测得真实吞吐下界
         self.probe = ProbeSender(self.link, self.telemetry,
                                  ProbeConfig(max_burst_bytes=cfg.probe_max_burst_bytes))
         self.sampler = BacklogSampler(self.link.queue_depth, self.telemetry, side="client")
@@ -404,10 +391,14 @@ class ClientApp:
         ui = UIServer(self._bus, host=str(self.cfg.ui.get("host", "127.0.0.1")),
                       port=int(self.cfg.ui.get("port", 8800)))
         await ui.serve()
+        _asg = self._initial.assignments
         log.info("client up: ui=http://127.0.0.1:%d/ link=%s control=%s telemetry=%s "
                  "initial=%s epoch=%s", ui.port, self.cfg.link.get("url"),
                  self.cfg.control_url, self.cfg.telemetry_url,
                  self._initial.tier, self._initial.epoch)
+        log.info("模型归属初值: pose=%s/%s asr=%s/%s score=%s/%s（执行真相=此行，前端徽章与日志一致）",
+                 _asg["pose"].side, _asg["pose"].tier, _asg["asr"].side, _asg["asr"].tier,
+                 _asg["score"].side, _asg["score"].tier)
         self._publish_placement()
         self._publish_status()
         self._publish_question()
@@ -472,6 +463,7 @@ class ClientApp:
         """FSM patch → 执行器（epoch 守卫/C1-C6 复检/router.apply/ACK 计时）
         → fsm.on_ack → placement 公告（:9300 → server applier）→ 相机预设联动。"""
         msg = {"epoch": cfg.epoch,
+               "tier": cfg.tier,
                "patch": {b: a.model_dump() for b, a in cfg.assignments.items()},
                "reason": getattr(cfg.reason, "value", cfg.reason),
                "origin_ts_ms": cfg.origin_ts_ms}
@@ -585,6 +577,10 @@ class ClientApp:
         log.info("score sid=%s engine=%s choice=%s score=%s 判断错误=%s 置信度=%.2f fu=%s",
                  result.sentence_id, result.engine, result.choice, result.score,
                  wrong, verdict_conf, fw.tier if fw is not None else "-")
+        # 绿色（答得好）→ 自动切下一题：评分须属于当前题（旧题迟到的回流不切，防跳题）
+        if self.turn.on_score(result.rubric_id, self.questions.rubric_id(),
+                              dict(result.score), wrong):
+            self._auto_advance()
 
     def _on_link_status(self, state: str, detail: str) -> None:
         self._link_state = state

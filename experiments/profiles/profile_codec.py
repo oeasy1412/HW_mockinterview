@@ -1,15 +1,4 @@
-"""E1.4 profile_codec.py —— JPEG/Opus/PCM 编解码耗时与字节（C_ij 输入，04 计划 §3）。
-
-纯 OpenCV/PyAV/numpy，无模型依赖——本脚本必须真实可跑。
-- JPEG：帧源 image 兜底/camera 实拍，resize 后 imencode 循环：逐帧 encode_ms 与 bytes；
-  对账锚点 640×480 q70 ≈45.6KB ±15%、320×240 q70 ≈17.8KB ±15%，超界 WARN（内容差异属正常）。
-- Opus：PyAV 自带 libopus 免 DLL；frame 长以 enc.frame_size 实际值为准（请求档不齐时照实记录）。
-- PCM：tobytes() 循环 µs（对照档 256kbps 直传，码率为常数仅注释）。
-
-用法：
-  ...\\python.exe experiments\\profiles\\profile_codec.py --side client ^
-      --n-video 200 --n-audio 500 --out experiments\\results\\<run_id>
-"""
+"""JPEG/Opus/PCM 编解码耗时与字节 profiling（产出跨端传输成本 C_ij；JPEG 对账锚点 ±15% 超界 WARN）。"""
 
 from __future__ import annotations
 
@@ -88,11 +77,7 @@ def make_audio_block(n_samples: int):
 
 
 def bench_opus(bitrate: int, want_frame_ms: float, n_blocks: int):
-    """PyAV libopus：请求档设 frame_duration，实际帧长以 enc.frame_size 为准
-    （04 计划 §3 E1.4：frame-ms 参数与 libopus 合法档不齐时以实际为准记录）。
-
-    返回 (实际frame_ms, encode_ms 列表, 输出 bps, 包数)。
-    """
+    """PyAV libopus：实际帧长以 enc.frame_size 为准照实记录；返回 (frame_ms, encode_ms, bps, 包数)。"""
     import av
     import av.audio.frame as af
     import numpy as np

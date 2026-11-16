@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field, TypeAdapter, model_validator
 from ..schema.placement import Branch
 from ..util.config import ConfigError
 
-# R_bps 上行带宽表（基础架构.md §5.5）：snapshot.R_bps 与 rule_shell BUDGET 同引；数值待实测校准后迁入参数文件。
+# 上行带宽表：snapshot.R_bps 与 rule_shell 预算同引；待实测校准后迁入参数文件。
 POSE_R_MBPS_SERVER: dict[str, float] = {"c2": 5.5, "c1": 2.1, "c0": 0.6}
 _POSE_R_MBPS_CLIENT_KP = 0.127  # client 关键点上行（c1/c2）
 ASR_R_MBPS_SERVER = 0.024       # Opus 24k 音频上行；本地转写不上行
@@ -34,7 +34,7 @@ class NodeCost(BaseModel):
     R_ms: float = Field(ge=0, default=0.0)
     forced_local: bool = False  # ⟹ s→i 容量 INF（永不进 server 侧）
     forced_remote: bool = False  # ⟹ i→t 容量 INF（预留）
-    forbidden_local: bool = False  # ⟹ i→t 容量 INF（如弱PC 跑不动某档；内核侧 C1 机制）
+    forbidden_local: bool = False  # ⟹ i→t 容量 INF（如弱PC 跑不动某档，内核侧强制远程）
     forbidden_remote: bool = False  # ⟹ s→i 容量 INF（预留）
     movable: bool = False  # 无任何 flag 即可动；每支路恰一个 movable（validator 强制）
 

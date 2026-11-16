@@ -24,14 +24,14 @@ def test_media_only_accepts_9000() -> None:
 
 
 def test_media_only_rejects_everything_else() -> None:
-    for port in (8000, 8800, 9300, 9301, 80, 443, 0, -1):
+    for port in (10300, 8800, 9300, 9301, 80, 443, 0, -1):
         with pytest.raises(RatelimitPolicyError):
             assert_media_only(port)
 
 
 def test_exempt_whitelist() -> None:
-    assert EXEMPT_PORTS == frozenset({8300, 8800, 9300, 9301})
-    for port in (8300, 8800, 9300, 9301):
+    assert EXEMPT_PORTS == frozenset({10300, 8800, 9300, 9301})
+    for port in (10300, 8800, 9300, 9301):
         assert_exempt(port)
     for port in (9000, 9001, 80):
         with pytest.raises(RatelimitPolicyError):

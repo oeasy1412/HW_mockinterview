@@ -1,22 +1,5 @@
-"""DP-5 验收脚本：UiEventBus/UIServer 冒烟 + 浏览器演示事件源。
-
---selfcheck（自动验收）：
-  起 UIServer（127.0.0.1，默认 :8800，可 --port 换）→ WS 客户端连 /ws →
-  publish 5 类 JSON 事件各 1 条 + publish_binary(0x01, 528B 假骨架) +
-  publish_binary(0x02, 最小 JPEG) → 客户端断言字段齐/帧长 529/kind 正确 →
-  打印收到清单 → exit 0。另打印 netstat 监听行（应仅 127.0.0.1）。
-
-浏览器人工验收（无参默认，demo 循环发布模拟事件流）：
-  1. 运行：.venv/Scripts/python.exe tests/ui/manual_publish.py      （Ctrl+C 退出）
-     （B3-04：原 publish_test.py 命中 pytest *_test.py 收集模式，改名脱收集——
-      人工验收/演示脚本，非 pytest 用例）
-  2. 浏览器打开 http://127.0.0.1:8800
-  3. 字幕条：partial 灰字逐字出现 → final 变白；新句淡入
-  4. 徽章：L1/L2 每 8s 轮换（L1=pose 远程、L2=pose 本地），骨架颜色 青/橙 跟随
-  5. 横幅：action 每 12s 弹出一种，5s 自动消隐；10s 内同 code 不重复
-  6. 骨架 canvas 30fps 正弦动画 + 缩略图 15fps 渐变滚动（叠加在骨架之下）
-  7. 顶部状态点 server=up / link 每 15s 在 ok/limited 间切换；metric 迷你仪表 1Hz
-"""
+"""UiEventBus/UIServer 冒烟 + 浏览器演示事件源：--selfcheck 自动验收（WS 连 /ws → 断言 5 类 JSON + 两类 binary → exit 0）；
+无参走 demo 循环发布，供浏览器人工验收（步骤见 docs/demo/checklist.md；原名 publish_test.py，改名避 pytest 收集）。"""
 
 from __future__ import annotations
 
@@ -336,7 +319,7 @@ async def demo(port: int) -> None:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="DP-5 面试者 UI 冒烟/演示（详见文件头）")
+    ap = argparse.ArgumentParser(description="面试者 UI 冒烟/演示（详见文件头）")
     ap.add_argument("--selfcheck", action="store_true", help="自动验收：断言事件/二进制帧后 exit 0")
     ap.add_argument("--port", type=int, default=8800, help="监听端口（默认 8800）")
     args = ap.parse_args()

@@ -84,7 +84,8 @@ class SummaryAggregator:
             if (x := v.get("rtt_data_ms")) is not None:
                 w.data_rtt.append(float(x))
         elif ev.kind == "net.bw_probe" and isinstance(v, dict):
-            w.bw.append(float(v.get("ewma_mbps", 0.0)))
+            if (x := v.get("ewma_mbps")) is not None:  # 带宽未测得=None：跳过采样
+                w.bw.append(float(x))
         elif ev.kind == "pose.fps" and isinstance(v, dict):
             w.fps.append(float(v.get("fps", 0.0)))
         elif ev.kind == "asr.rtf" and isinstance(v, dict):

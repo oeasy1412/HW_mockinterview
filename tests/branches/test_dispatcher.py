@@ -1,8 +1,5 @@
-"""SentenceDispatcher 全语义（合成桩，无真实模型）。
-
-覆盖：sid 去重、<2 字跳过、本地直调盖章、remote future 完成路径、超时 fallback
-（fake Future 手动置状态 / remote_timeout_s=0 即超龄）、straggler 跨边界计数。
-"""
+"""SentenceDispatcher 全语义合成桩测试（无真实模型）。
+覆盖 sid 去重、短句跳过、本地直调盖章、remote future 完成与超时兜底、straggler 跨边界计数。"""
 
 from __future__ import annotations
 
@@ -144,8 +141,8 @@ class TestRemote:
         sink = Sink()
         remote = FakeRemote()
         d = SentenceDispatcher(local=RuleBackend(), remote_submit=remote, on_result=sink)
-        d.on_sentence_close(5, "应坚持党建引领。", "civil-v1-community", 100.0)
-        assert remote.calls == [(5, "应坚持党建引领。", "civil-v1-community")]
+        d.on_sentence_close(5, "应坚持党建引领。", "interview-v1-strengths-weaknesses", 100.0)
+        assert remote.calls == [(5, "应坚持党建引领。", "interview-v1-strengths-weaknesses")]
         assert d.poll() == []  # 未 settle → 无产出
         remote.futures[5].set_result(remote_result())
         out = d.poll()
@@ -162,7 +159,7 @@ class TestRemote:
 
         remote = FakeRemote()
         d = SentenceDispatcher(local=RuleBackend(), remote_submit=remote)
-        d.on_sentence_close(9, "应坚持党建引领。", "civil-v1-community", 0.0)
+        d.on_sentence_close(9, "应坚持党建引领。", "interview-v1-strengths-weaknesses", 0.0)
 
         def settle_later() -> None:
             remote.futures[9].set_result(remote_result())
@@ -177,7 +174,7 @@ class TestRemote:
         d = SentenceDispatcher(
             local=RuleBackend(), remote_submit=remote, remote_timeout_s=0.0
         )
-        d.on_sentence_close(3, "今天天气真不错", "civil-v1-community", 50.0)
+        d.on_sentence_close(3, "今天天气真不错", "interview-v1-strengths-weaknesses", 50.0)
         out = d.poll()
         assert len(out) == 1
         assert out[0].sentence_id == 3
@@ -194,9 +191,9 @@ class TestRemote:
         d = SentenceDispatcher(
             local=RuleBackend(), fallback=spy, remote_submit=remote, remote_timeout_s=0.0
         )
-        d.on_sentence_close(4, "谈谈你的治理思路", "civil-v1-community", 7.0)
+        d.on_sentence_close(4, "谈谈你的治理思路", "interview-v1-strengths-weaknesses", 7.0)
         out = d.poll()
-        assert spy.calls == [("谈谈你的治理思路", "civil-v1-community")]
+        assert spy.calls == [("谈谈你的治理思路", "interview-v1-strengths-weaknesses")]
         assert out[0].sentence_id == 4
         assert out[0].confidence == 0.0  # SpyFallback 的可识别结果
         assert d.stats["fallback"] == 1
@@ -246,7 +243,7 @@ class TestBookkeeping:
         remote = FakeRemote()
         sink = Sink()
         d = SentenceDispatcher(local=RuleBackend(), remote_submit=remote, on_result=sink)
-        d.on_sentence_close(6, "应坚持党建引领。", "civil-v1-community", 60.0)
+        d.on_sentence_close(6, "应坚持党建引领。", "interview-v1-strengths-weaknesses", 60.0)
         remote.futures[6].set_exception(RuntimeError("ScoreTimeout"))
         out = d.poll()
         assert len(out) == 1

@@ -1,4 +1,4 @@
-"""run_matrix.py —— Part B 实验矩阵 runner（3 切分配置 × 4 带宽 × 2 设备 = 24 cell）。
+"""run_matrix.py —— 多因素实验矩阵 runner（3 切分配置 × 4 带宽 × 2 设备 = 24 cell）。
 一切命令经 server:9300 控制通道下发（server 按 target 中继）；--dry-run 零网络打印执行计划自测。"""
 
 from __future__ import annotations
@@ -29,7 +29,7 @@ def parse_args() -> argparse.Namespace:
     ap = argparse.ArgumentParser(description="Part B 实验矩阵 runner（24 cell）")
     ap.add_argument("--plan", required=True, help="plan CSV（cell_id,tier,bw_profile,client_device,duration_s,repeats）")
     ap.add_argument("--server", default="ws://192.168.50.1:9300", help="控制通道（统一入口）")
-    ap.add_argument("--health", default="http://192.168.50.1:8300/healthz")
+    ap.add_argument("--health", default="http://192.168.50.1:10300/healthz")
     ap.add_argument("--results", default="experiments/results")
     ap.add_argument("--bw-dir", default="configs/profiles")
     ap.add_argument("--params", default="common/costmodel/params.toml",

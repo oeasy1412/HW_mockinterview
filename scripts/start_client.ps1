@@ -3,7 +3,7 @@
 
 param(
   [string]$Repo = "D:\mockinterview",
-  [string]$ServerHealth = "http://192.168.50.1:8300/healthz"
+  [string]$ServerHealth = "http://192.168.50.1:10300/healthz"
 )
 
 chcp 65001 | Out-Null

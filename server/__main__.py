@@ -1,5 +1,5 @@
 """server 进程入口：python -m server --config configs/server.toml。
-组合根：:9000 Gateway + :9300 ControlWS + :9301 TelemetryHub + :8300 console_api 全装配。
+组合根：:9000 Gateway + :9300 ControlWS + :9301 TelemetryHub + :10300 console_api 全装配。
 """
 
 from __future__ import annotations
@@ -112,7 +112,7 @@ async def _amain(config_path: str) -> None:
     gw.serve_control(ctrl.handler)
     gw.serve_telemetry(telemetry_handler(hub))
 
-    console_port = 8300  # :8300 唯一属主 = console_api（不再读配置）；本机 Windows 保留段 7933-8032 含 :8000，控制台固定 :8300
+    console_port = cfg.console_port  # 控制台端口唯一属主 = console_api，取值入 toml（WinNAT 保留段开机漂移，撞段 10013 改配置即可）
 
     def healthz() -> dict:
         snap = ctrl.build_snapshot()

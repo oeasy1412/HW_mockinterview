@@ -40,7 +40,7 @@ class InjectWeakNetMsg(BaseModel):
     latency_ms: float = Field(ge=0, default=0)
     loss_pct: float = Field(ge=0, le=100, default=0)
     jitter_ms: float = Field(ge=0, default=0)
-    target: Literal["media"] = "media"  # 铁律：只允许数据面 9000（ADR-C3），schema 层硬编码拒绝他值
+    target: Literal["media"] = "media"  # 铁律：只允许数据面 9000，schema 层硬编码拒绝他值
     ttl_s: float = 20.0
 
 

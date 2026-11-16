@@ -49,7 +49,7 @@ tier = "paraformer-large-int8"
 side = "server"
 tier = "laya-322M"
 
-# 控制面 client 半区（D1：决策器在 client 进程）
+# 控制面 client 半区：决策器驻 client 进程
 [control]
 control_url = "ws://127.0.0.1:9300"
 telemetry_url = "ws://127.0.0.1:9301"
@@ -59,7 +59,7 @@ ack_timeout_ms = 2000.0
 cooldown_s = 10.0
 failback_cooldown_s = 30.0
 heartbeat_timeout_s = 3.0
-probe_max_burst_bytes = 1048576  # 回环/千兆路径 burst 展宽（D3 短 burst 保护的装配侧补偿）
+probe_max_burst_bytes = 1048576  # 回环/千兆路径 burst 展宽（防短 burst 误判）
 
 [control.thresholds]
 bw_l0_down = 6.5

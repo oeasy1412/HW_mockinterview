@@ -86,7 +86,7 @@ function handleEvent(evt) {
   }
 }
 
-// ① 字幕条：同 sentence_id 覆盖更新；句切换淡入；final 白字
+// 字幕条：同 sentence_id 覆盖更新；句切换淡入；final 白字
 function onSubtitle(evt) {
   if (evt.sentence_id !== curSentenceId) {
     curSentenceId = evt.sentence_id;
@@ -98,7 +98,7 @@ function onSubtitle(evt) {
   subText.classList.toggle("final", !!evt.final);
 }
 
-// ② 档位徽章：L 档大 chip + 三支路小 chip
+// 档位徽章：L 档大 chip + 三支路小 chip
 function onPlacement(evt) {
   const tierChip = $("badge-tier");
   const t = String(evt.tier ?? "—");
@@ -125,7 +125,7 @@ function branchLabel(name, b) {
   return `${name}:local ${tier}`;
 }
 
-// ③ 提示卡片：后端边沿触发 + 持续违规 2s 重报，前端不去重；显示 1s 自动消隐
+// 提示卡片：后端边沿触发 + 持续违规 2s 重报，前端不去重；显示 1s 自动消隐
 function onAction(evt) {
   const now = performance.now();
   const last = actionCooldown.get(evt.code) ?? -Infinity;
@@ -242,7 +242,7 @@ function handleBinary(buffer) {
   }
 }
 
-// ④ 骨架 canvas：33×4 float32 LE → 折线绘制；颜色由最近 placement.pose.backend 决定
+// 骨架 canvas：33×4 float32 LE → 折线绘制；颜色由最近 placement.pose.backend 决定
 function drawSkeleton(view) {
   const pts = new Float32Array(POINTS * 4);
   for (let i = 0; i < pts.length; i++) pts[i] = view.getFloat32(1 + i * 4, true); // LE

@@ -1,5 +1,5 @@
-"""rule_shell — 规则外壳（外壳不算图、内核不写规则）。
-C1-C6 复断言 + 上行预算 + 仲裁；asr 质量覆盖：仅 asr 限制位置位或 L3/failback 才判 client，其余一律回 server（内核因 zipformer 延迟恒判 client，本壳覆盖之）；预算降阶序 = 视频→评分→语音。"""
+"""rule_shell — 规则外壳（外壳不算图、内核不写规则）：C1-C6 复断言 + 上行预算 + asr 过载逃离仲裁（位=overload@client 才动）。
+预算降阶序 = 视频→评分→语音（asr 最高，仅预算兜底与过载逃离时迁移）。"""
 
 from __future__ import annotations
 
@@ -109,7 +109,7 @@ def _enforce_c_rules(asg: dict[str, Assignment], snap: MonitorSnapshot,
         fixed.append("C3")
     bw = snap.bw_ewma_mbps
     if (pose.side == "server" and params.get("fps") == 30
-            and bw <= C4_BW_CEILING_MBPS):  # C4
+            and bw is not None and bw <= C4_BW_CEILING_MBPS):  # C4
         params["fps"] = 15
         params["preset"] = "320x240"
         asg["pose"] = pose.model_copy(update={"params": params})
@@ -118,7 +118,7 @@ def _enforce_c_rules(asg: dict[str, Assignment], snap: MonitorSnapshot,
     if score.tier == SCORE_CLIENT_TIER and score.side != "client":  # C5
         asg["score"] = score.model_copy(update={"side": "client"})
         fixed.append("C5")
-    # C6：配置不得触碰 9300/9301/8300（schema 无端口字段，恒过；保留断言位防 schema 演进）
+    # C6：配置不得触碰 9300/9301/10300（schema 无端口字段，恒过；保留断言位防 schema 演进）
     for b, a in asg.items():
         for k in a.params:
             if "port" in k.lower():
@@ -130,12 +130,10 @@ def _remote_r_total(asg: dict[str, Assignment]) -> float:
     return sum(_branch_r(a, b) for b, a in asg.items() if a.side == "server")
 
 
-def _arbitrate_asr(asg: dict[str, Assignment], restrictions: dict[str, str | None],
-                   nominal_tier: str | None) -> bool:
-    """asr 质量覆盖：非（限制位/L3）场景一律回 server。返回是否做了改写。"""
+def _arbitrate_asr(asg: dict[str, Assignment], restrictions: dict[str, str | None]) -> bool:
+    """asr 仲裁 = 过载逃离：位=overload@client 才改写回 server；其余不动（用户/初值指定归属优先）。"""
     asr = asg["asr"]
-    if asr.side == "client" and restrictions.get("asr") != "overload" \
-            and nominal_tier != "L3":
+    if asr.side == "client" and restrictions.get("asr") == "overload@client":
         asg["asr"] = Assignment(side="server", tier=ASR_SERVER_TIER)
         return True
     return False
@@ -144,10 +142,12 @@ def _arbitrate_asr(asg: dict[str, Assignment], restrictions: dict[str, str | Non
 def apply(cand: PlacementConfig, snap: MonitorSnapshot,
           restrictions: dict[str, str | None]) -> PlacementConfig:
     """C1-C6 复断言 + 上行预算 + 仲裁（对 schema 再断言一次，双保险）。"""
+    if snap.bw_ewma_mbps is None:
+        return cand  # 容量未测得：无测量不动作（决策入口已挂起，此处纯防御）
     asg: dict[str, Assignment] = {b: a.model_copy() for b, a in cand.assignments.items()}
     nominal = cand.tier
     _enforce_c_rules(asg, snap, restrictions)
-    _arbitrate_asr(asg, restrictions, nominal)
+    _arbitrate_asr(asg, restrictions)
     # 预算：Σ R_bps(remote) ≤ bw×0.8；超限按 视频→评分→语音 逐阶降
     budget = snap.bw_ewma_mbps * BUDGET_SHARE
     guard = 0
@@ -184,20 +184,21 @@ def validate_only(cfg: PlacementConfig, snap: MonitorSnapshot,
     if pose.params.get("fps") == 15 and pose.params.get("preset") not in (None, "320x240"):
         return "C3"
     if (pose.side == "server" and pose.params.get("fps") == 30
+            and snap.bw_ewma_mbps is not None
             and snap.bw_ewma_mbps <= C4_BW_CEILING_MBPS):
         return "C4"
     if asg["score"].tier == SCORE_CLIENT_TIER and asg["score"].side != "client":
         return "C5"
-    if _arbitration_violated(asg, restrictions, cfg.tier):
+    if _arbitration_violated(asg, restrictions):
         return "ARBIT"
-    if _remote_r_total(asg) > snap.bw_ewma_mbps * BUDGET_SHARE + 1e-9:
+    if snap.bw_ewma_mbps is not None \
+            and _remote_r_total(asg) > snap.bw_ewma_mbps * BUDGET_SHARE + 1e-9:
         return "BUDGET"
     return None
 
 
 def _arbitration_violated(asg: dict[str, Assignment],
-                          restrictions: dict[str, str | None],
-                          nominal: str | None) -> bool:
+                          restrictions: dict[str, str | None]) -> bool:
+    """仅拦移入过载侧：asr=client 且位=overload@client；其余归属 = 用户/初值指定，复检不干涉。"""
     asr = asg["asr"]
-    return (asr.side == "client" and restrictions.get("asr") != "overload"
-            and nominal != "L3")
+    return asr.side == "client" and restrictions.get("asr") == "overload@client"

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 import time
 from typing import Callable
 
@@ -18,7 +19,6 @@ class MonoClock:
         self._time_fn = time_fn
         self._wall_fn = wall_fn
         self._t0 = time_fn()
-        # offset 构造时取一次并冻结（offset_ms = wall*1000 - now_ms）
         self._offset_ms = wall_fn() * 1000.0 - (time_fn() - self._t0) * 1000.0
 
     def now_ms(self) -> float:
@@ -45,3 +45,13 @@ def ewma(prev: float | None, value: float, alpha: float) -> float:
     if prev is None:
         return value
     return alpha * value + (1.0 - alpha) * prev
+
+
+def sleep_until(halt: threading.Event, clock: MonoClock, deadline_ms: float) -> None:
+    """采集节流：到 deadline 前 ≤50ms 步长可中断睡眠，halt 置位即退。
+    踩坑：Windows Event.wait 粒度 15ms（实测 drift 15%），勿用 wait 实现节流。"""
+    while not halt.is_set():
+        remaining = (deadline_ms - clock.now_ms()) / 1000.0
+        if remaining <= 0.0:
+            return
+        time.sleep(min(remaining, 0.05))

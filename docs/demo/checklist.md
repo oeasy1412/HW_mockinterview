@@ -1,4 +1,4 @@
-# E6.3 演示 checklist 与彩排表（三幕演示）
+# 演示 checklist 与彩排表（三幕演示）
 
 ## 场地与拓扑
 
@@ -8,7 +8,7 @@
 
 | 机 | 角色 | IP | 端口 |
 |---|---|---|---|
-| 强PC | server | 192.168.50.1 | 8000 控制台+healthz / 9000 数据面 / 9300 控制 / 9301 遥测 |
+| 强PC | server | 192.168.50.1 | 10300 控制台+healthz / 9000 数据面 / 9300 控制 / 9301 遥测 |
 | 弱PC | client | 192.168.50.2 | 8800 客户端 UI（127.0.0.1 回环） |
 
 - 直连若落"未识别网络"：`Set-NetConnectionProfile -InterfaceAlias <网卡> -NetworkCategory Private`；
@@ -18,14 +18,14 @@
 
 1. server 机：`scripts\start_server.ps1`（内含 check_env 门禁）→ healthz 200；
 2. client 机：`scripts\start_client.ps1`（等 server 就绪提示）→ `http://127.0.0.1:8800` 可开；
-3. 控制台：任一机浏览器 `http://192.168.50.1:8000/`；
+3. 控制台：任一机浏览器 `http://192.168.50.1:10300/`；
 4. 演示机（可选）：`python tools\hotkeys.py --control ws://192.168.50.1:9300` 热键待命。
 
 ## 三幕时间线（节拍卡）
 
 | 幕 | 内容 | 触发 |
 |---|---|---|
-| 第一幕 | Part A 基线叙述（L3 全本地，300ms 预算表） | E2 素材/数据 |
+| 第一幕 | 单机基线叙述（L3 全本地，300ms 预算表） | 演示素材/数据 |
 | 第二幕 | 切分对比（manual_L3 / L0 / static_opt） | 控制台按钮或 F5–F7 |
 | 第三幕 | 动态切换（弱网驱动自动降档/恢复） | F7（net_1m）→ 观察 placement.changed → F10 恢复 |
 | 加映 | RTT 触发 | F9（net_lag200） |

@@ -1,8 +1,4 @@
-"""SubtitleAnchor 全分支单测（零回跳语义）。
-
-四分支：覆盖（剥前缀）/ 回跳重复（不上屏）/ 分叉（不上屏+计数）/ 无锚直通；
-另覆盖：迟到 sid 过滤、final 清锚、跨句锚失效。
-"""
+"""SubtitleAnchor 全分支单测：字幕锚定防回跳——覆盖/回跳/分叉/直通四分支 + 迟到 sid 过滤、final 清锚、跨句锚失效。"""
 
 from __future__ import annotations
 

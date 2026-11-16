@@ -1,14 +1,5 @@
-"""profiling 公共脚手架（04 计划 §1.2/§1.3）：
-
-- make_run_id()      run_id = {UTC yyyyMMdd'T'HHmm}Z_{label}_{git短hash}
-- stats(samples)     纯 Python mean/p50/p95/min/max/std（n<2 时 std=0）
-- add_result()       samples → §1.3 results 行（键=参数键总表 §1.4 全局唯一）
-- write_profile()    写 experiments/results/<run_id>/profiles/<name>.json
-                     + 追加 experiments/index.csv（入库，kind=profile）
-- host_info()/git_rev()  环境记录项
-
-实验纪律：机器时间先对时，wall_ms 才可比（§1.2）。
-"""
+"""profiling 公共脚手架：run_id 生成、统计量、results 行与 index.csv 追加、环境记录。
+实验纪律：机器时间先对时，wall_ms 才可比；results 行参数键全局唯一。"""
 
 from __future__ import annotations
 
@@ -30,11 +21,8 @@ INDEX_COLUMNS = [
     "run_id", "date_utc", "kind", "scene", "params_ver", "git_rev", "one_line_conclusion",
 ]
 
-# ---------------------------------------------------------------------------
-# §1.4 参数键总表（L_i / R_i / C_ij ↔ 键 ↔ 产出脚本）。to_costmodel.py 的必需键
-# 清单与校验共用此表；弱PC 侧值 = L_i，强PC 侧值 = R_i（side 字段区分）。
-# required=True 的键是成本参数回填的硬依赖（缺 → to_costmodel 退出码 3）。
-# ---------------------------------------------------------------------------
+# 参数键总表：L_i/R_i/C_ij ↔ 键 ↔ 产出脚本，弱PC 侧=L_i、强PC 侧=R_i（side 区分）。
+# to_costmodel.py 的必需键清单与校验共用此表；缺 required 键 → 成本参数回填退出码 3。
 PARAM_SPECS: dict[str, dict[str, Any]] = {
     "pose.infer_ms.c0.640x480":  {"unit": "ms",   "producer": "profile_pose",  "required": True},
     "pose.infer_ms.c1.640x480":  {"unit": "ms",   "producer": "profile_pose",  "required": True},
@@ -90,7 +78,7 @@ def git_rev() -> str:
 
 
 def make_run_id(label: str = "profile") -> str:
-    """run_id = {UTC yyyyMMdd'T'HHmm}Z_{label}_{git8}（§1.2）。"""
+    """run_id = {UTC yyyyMMdd'T'HHmm}Z_{label}_{git8}。"""
     utc = datetime.now(timezone.utc)
     return f"{utc.strftime('%Y%m%dT%H%M')}Z_{label}_{git_rev()}"
 
@@ -132,7 +120,7 @@ def _percentile(sorted_samples: Sequence[float], q: float) -> float:
 
 def stats(samples: Iterable[float]) -> dict[str, float]:
     """mean/p50/p90/p95/p99/min/max/std（纯 Python；n<2 时 std=0）。
-    §1.3 schema 键全保留，p90/p99 为基线预算核查（P50/P90/P99）补充键。"""
+    schema 键全保留，p90/p99 为基线预算核查补充键。"""
     vals = [float(x) for x in samples]
     if not vals:
         raise ValueError("stats() of empty samples")
@@ -155,7 +143,7 @@ def stats(samples: Iterable[float]) -> dict[str, float]:
 
 def add_result(results: list[dict[str, Any]], key: str, samples: Sequence[float],
                unit: str) -> dict[str, float]:
-    """samples → §1.3 results 行并追加进 results（键=参数键总表 §1.4）。"""
+    """samples → results 行并追加进 results（键=参数键总表，全局唯一）。"""
     st = stats(samples)
     row = {"key": key, "unit": unit}
     row.update(st)
@@ -176,10 +164,7 @@ def append_index(run_id: str, kind: str, scene: str, *, params_ver: str = "",
 
 
 def write_profile(out_dir: str | Path, name: str, payload: dict[str, Any]) -> Path:
-    """写 experiments/results/<run_id>/profiles/<name>.json（§1.3 schema）+ index.csv 行。
-
-    payload 必含 run_id/side/results；本函数补齐 schema/name/ts_utc/git_rev/host 缺省。
-    """
+    """写 experiments/results/<run_id>/profiles/<name>.json 并追加 index.csv 行；补齐 schema/ts_utc/git_rev/host 缺省。"""
     run_id = payload.get("run_id") or make_run_id()
     run_dir = Path(out_dir)
     prof_dir = run_dir / "profiles"

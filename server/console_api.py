@@ -1,10 +1,11 @@
-"""控制台后端：:8300 唯一属主（/api/snapshot + /healthz + console/ 静态），stdlib 实现。
-外观模式：Gateway 不含任何 HTTP 接缝，:8300 仅本模块一个监听者。
+"""控制台后端：:10300 唯一属主（/api/snapshot + /healthz + console/ 静态），stdlib 实现。
+外观模式：Gateway 不含任何 HTTP 接缝，:10300 仅本模块一个监听者。
 """
 
 from __future__ import annotations
 
 import json
+import threading
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from typing import Callable, Final
 from functools import partial
@@ -61,9 +62,8 @@ def build_handler(fsm_provider: Callable[[], dict],
 
 def start_console_http(fsm_provider: Callable[[], dict], *,
                        healthz_fn: Callable[[], dict] | None = None,
-                       host: str = "127.0.0.1", port: int = 8300) -> ThreadingHTTPServer:
+                       host: str = "127.0.0.1", port: int = 10300) -> ThreadingHTTPServer:
     srv = ThreadingHTTPServer((host, port), build_handler(fsm_provider, healthz_fn))
-    import threading
     threading.Thread(target=srv.serve_forever, daemon=True, name="console-http").start()
     return srv
 

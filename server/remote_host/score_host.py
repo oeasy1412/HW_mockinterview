@@ -68,7 +68,7 @@ class ScoreHost:
             except UnicodeDecodeError:
                 self.stats["errors"] += 1
                 continue
-            engine = self._engine_for(str(env.meta.get("rubric_id", "")))
+            engine = self._engine_for()
             t0 = time.perf_counter()
             try:
                 result = engine.score(text, str(env.meta.get("rubric_id", "default")))
@@ -89,7 +89,7 @@ class ScoreHost:
                         "score": dict(result.score), "off_topic": bool(result.off_topic),
                         "confidence": float(result.confidence), "infer_ms": round(infer_ms, 3)})
 
-    def _engine_for(self, rubric_id: str) -> Any:
+    def _engine_for(self) -> Any:
         return self.pools.ensure_score(self.tier)
 
     # ------------------------------------------------------------------ 热切换

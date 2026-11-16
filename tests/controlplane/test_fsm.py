@@ -87,6 +87,9 @@ class _Hub:
     def rtf(self):
         return self.rtf_v
 
+    def asr_active_side(self):
+        return None
+
     def fps(self):
         return self.fps_v
 
@@ -440,6 +443,82 @@ def test_force_tier_ttl_expiry_triggers_evaluating():
     assert env.fsm.state == "EVALUATING"  # ttl 到期 → 自动重评估
 
 
+def test_no_capacity_holds_config_placement():
+    """容量未测得（bw=None）：自动评估不动作保持配置初值（回归：passive 兜底曾按 0.05 切全本地）。"""
+    env = _Env(solve=lambda s: _sol(pose="client"))
+    env.hub._snap.bw_ewma_mbps = None
+    calls = {"n": 0}
+
+    def counting(s):
+        calls["n"] += 1
+        return _sol(pose="client")
+
+    env.fsm.solve = counting
+    env.rules.events.append("EV_BW_DOWN")
+    env.clock.ms += 6000  # 周期到期
+    env.fsm.step()  # 事件上升沿 → EVALUATING
+    env.fsm.step()  # 评估：无容量 → 回 STABLE，零解算零 patch
+    assert calls["n"] == 0 and len(env.patches) == 0
+    assert env.fsm.state == "STABLE"
+    env.hub._snap.bw_ewma_mbps = 10.0  # 容量测得 → 恢复自动决策
+    env.rules.events.append("EV_BW_DOWN")
+    env.fsm.step()
+    env.fsm.step()
+    assert calls["n"] == 1 and len(env.patches) == 1
+
+
+def test_force_ttl_pins_against_auto_evaluation():
+    """FORCE ttl 窗内档位钉住：事件/周期评估挂起不抢档（实验矩阵需固定档跑批）；窗过恢复。"""
+    env = _Env(solve=lambda s: _sol(pose="client"))
+    env.fsm.on_command("FORCE_TIER", {"tier": "L2", "ttl_s": 300.0})
+    assert len(env.patches) == 1 and env.fsm.state == "SWITCHING"
+    env.fsm.on_ack({"epoch": 1, "ok": True, "applied_ms": 80.0})  # 采纳 → COOLDOWN
+    calls = {"n": 0}
+
+    def counting(s):
+        calls["n"] += 1
+        return _sol(pose="server")  # 与现档不同 → 一旦评估必然产生 diff
+
+    env.fsm.solve = counting
+    for t in range(1, 6):  # 5 个周期（远小于 ttl）：事件+周期都不触发评估
+        env.clock.ms = t * 6000.0
+        env.rules.events.append("EV_BW_DOWN")
+        env.fsm.step()
+        env.fsm.step()
+    assert calls["n"] == 0 and len(env.patches) == 1  # 钉住：零解算、零新 patch
+    env.rules.clear_pending()  # 清掉钉住期堆积的边缘事件
+    env.clock.ms = 301000.0  # ttl 过期
+    env.fsm.step()  # 到期 → 挂起一次周期评估
+    env.fsm.step()  # 周期兜底 = 约束核查：现役档（FORCED L2）合法 → 保持不漂移
+    assert calls["n"] == 0 and len(env.patches) == 1  # 不向内核最优漂移
+    assert env.fsm.state == "STABLE"
+    env.rules.events.append("EV_BW_DOWN")  # 事件触发才全量重解
+    env.fsm.step()
+    env.fsm.step()
+    assert calls["n"] == 1 and len(env.patches) == 2  # 事件驱动恢复
+
+
+def test_periodic_constraint_check_holds_legal_placement():
+    """周期兜底 = 约束核查：现役档合法则不向内核最优漂移（配置/用户指定优先）。"""
+    env = _Env(solve=lambda s: _sol(pose="client"))  # 内核偏好 client，与现役 L0（pose server）不同
+    calls = {"n": 0}
+
+    def counting(s):
+        calls["n"] += 1
+        return _sol(pose="client")
+
+    env.fsm.solve = counting
+    env.clock.ms = 6000.0  # 周期到期
+    env.fsm.step()  # → EVALUATING（周期兜底）
+    env.fsm.step()  # 约束核查：现役档合法 → 保持
+    assert calls["n"] == 0 and len(env.patches) == 0
+    assert env.fsm.state == "STABLE"
+    env.rules.events.append("EV_BW_DOWN")  # 事件触发才全量重解
+    env.fsm.step()
+    env.fsm.step()
+    assert calls["n"] == 1 and len(env.patches) == 1
+
+
 def test_manual_set_placement_command():
     env = _Env()
     r = env.fsm.on_command("SET_PLACEMENT", {"patch": {
@@ -484,3 +563,58 @@ def test_describe_shape():
     d = env.fsm.describe()
     assert set(d) >= {"state", "tier", "epoch", "assignments", "thresholds"}
     assert len(d["thresholds"]) >= 20
+
+
+def test_nack_backoff_defers_reevaluation():
+    """NACK 退避窗：窗内不重评估；窗过周期核查——现役合法不重发被拒改写（无违规不动）。"""
+    env = _Env(solve=lambda s: _sol(pose="client"))
+    _to_evaluating(env)
+    env.fsm.step()
+    assert env.fsm.state == "SWITCHING" and env.fsm.epoch == 1 and len(env.patches) == 1
+    env.fsm.on_ack({"epoch": 1, "ok": False, "error": "violates_ARBIT"})
+    assert env.fsm.state == "EVALUATING" and env.fsm.patch is None
+    calls = {"n": 0}
+
+    def counting_solve(s):
+        calls["n"] += 1
+        return _sol(pose="client")
+
+    env.fsm.solve = counting_solve
+    env.clock.ms += 500  # 退避窗（默认 2000ms）内
+    env.fsm.step()
+    env.fsm.step()
+    assert calls["n"] == 0  # 窗内不做解算
+    assert len(env.patches) == 1 and env.fsm.epoch == 1  # 不重发、epoch 不涨
+    assert env.fsm.state == "EVALUATING"
+    env.clock.ms += 2000  # 越过退避窗
+    env.fsm.step()  # 周期约束核查：现役档合法 → 不重发被拒改写
+    assert calls["n"] == 0  # 零解算
+    assert len(env.patches) == 1 and env.fsm.epoch == 1  # epoch 不涨
+    assert env.fsm.state == "STABLE"
+
+
+def test_ack_ok_clears_nack_backoff():
+    """NACK 武装退避门；窗过事件驱动重解，成功采纳即清门，后续评估不被旧窗拖延。"""
+    env = _Env(solve=lambda s: _sol(pose="client"))
+    _to_evaluating(env)
+    env.fsm.step()
+    env.fsm.on_ack({"epoch": 1, "ok": False, "error": "violates_ARBIT"})
+    assert env.fsm.nack_backoff_until_ms is not None  # NACK 武装退避门
+    env.clock.ms += 500
+    env.fsm.step()
+    assert len(env.patches) == 1  # 窗内不重发
+    env.clock.ms += 3000  # 窗过
+    env.fsm.step()  # 周期约束核查：现役合法 → 保持不重发
+    assert len(env.patches) == 1 and env.fsm.state == "STABLE"
+    env.rules.events.append("EV_BW_DOWN")  # 事件触发全量重解
+    env.fsm.step()  # → EVALUATING
+    env.clock.ms += 100
+    env.fsm.step()  # patch2（pose server→client 有 diff）
+    assert len(env.patches) == 2 and env.fsm.epoch == 2
+    env.fsm.on_ack({"epoch": 2, "ok": True})
+    assert env.fsm.nack_backoff_until_ms is None  # 成功采纳即清门
+    env.rules.events.append("EV_BW_DOWN")
+    env.fsm.step()  # COOLDOWN + 上升沿 → EVALUATING
+    env.clock.ms += 100
+    env.fsm.step()  # 同解无 diff → STABLE，不被门拖住
+    assert env.fsm.state == "STABLE"

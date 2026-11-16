@@ -1,15 +1,5 @@
-"""E1.2 profile_asr.py —— paraformer/zipformer RTF × 线程 × 两端（L_i/R_i，04 计划 §3）。
-
-复刻 smoke/asr/smoke_asr.py 管线（sherpa-onnx 1.13.x 新 API）：wav 按 100ms（1600 采样）
-分块模拟实时流；RTF = 推理墙钟 / 音频时长；repeat 取中位。
-弱PC 侧 paraformer 是闸门测量：RTF > 0.5 → JSON 顶层 "gate": "paraformer-forbidden-on-client"。
-
-用法：
-  ...\\python.exe experiments\\profiles\\profile_asr.py --side server ^
-      --model paraformer-large-int8 --threads 2 --repeat 5 --out experiments\\results\\<run_id>
-
-依赖 sherpa-onnx==1.13.8；缺模型文件 → 退出码 2（补救 scripts\\sync_models.py）。
-"""
+"""paraformer/zipformer RTF × 线程 × 两端 profiling（产出成本账本 L_i/R_i）。
+wav 按 100ms 分块模拟实时流，RTF=推理墙钟/音频时长取中位；弱PC RTF>0.5 记 gate=paraformer-forbidden-on-client。"""
 
 from __future__ import annotations
 

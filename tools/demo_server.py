@@ -1,15 +1,5 @@
-"""控制台演示装配（验收③）：8300 静态页 + /api/snapshot + /healthz；9300/9301 假遥测流。
-
-独立于兄弟 Gateway（联调前的最小自足装配）：
-- :9301 = TelemetryHub 入向 + console 订阅扇出（telemetry_handler）
-- :9300 = ControlWS（demo 假 client：FORCE_TIER 就地改状态 + 发决策/patch/ack 事件）
-- :8300 = stdlib console（server/console_api，ThreadingHTTPServer）：console/ 静态 +
-  /api/snapshot + /healthz（环境无 Web 框架，控制台一直是标准库实现）
-
+"""控制台演示装配：:10300 静态页 + /api/snapshot + /healthz；:9300/:9301 假遥测流（联调前最小自足环境）。
 启动：D:/mockinterview/.venv/Scripts/python.exe -m tools.demo_server
-（自 server/controlplane/ 挪出到 tools/：server 包禁止 import client，
-tools/ 属中立地皮；下方 _tier_assignments 为 client/control/rule_shell 同款本地化，
-真相源仍是 rule_shell，改动须两处同步。）
 """
 
 from __future__ import annotations
@@ -33,7 +23,7 @@ _CLOCK = MonoClock()
 
 
 def _pose_assignment(tier_key: str) -> Assignment:
-    """tier_key ∈ {L0,L1,L2,L3} → §2.3 档位映射（rule_shell._pose_assignment 本地化）。"""
+    """全局档 L0~L3 → pose 档位映射（真相源 client/control/rule_shell）。"""
     if tier_key == "L0":
         return Assignment(side="server", tier="c2",
                           params={"fps": 15, "preset": "320x240"})
@@ -46,9 +36,7 @@ def _pose_assignment(tier_key: str) -> Assignment:
 
 
 def _tier_assignments(tier_key: str) -> dict[str, Assignment]:
-    """全局档 → 三支路 assignments（rule_shell.tier_assignments 本地化，解除
-    server→client 包级依赖——tools/ import client 不违 D6，但决策目录单点仍在
-    client/control/rule_shell）。"""
+    """全局档 → 三支路 assignments（rule_shell 的本地化副本，改动须两处同步）。"""
     return {
         "pose": _pose_assignment(tier_key),
         "asr": Assignment(side="client" if tier_key == "L3" else "server",
@@ -204,8 +192,8 @@ async def main() -> None:
         return {"status": "ok", "uptime_s": s["uptime_s"], "epoch": s["epoch"],
                 "tier": s["tier"], "state": s["state"], "client_connected": True}
 
-    http_srv = start_console_http(snapshot_provider, healthz_fn=healthz, port=8300)
-    print("demo console: http://127.0.0.1:8300/  (9300/9301 fake streams running)")
+    http_srv = start_console_http(snapshot_provider, healthz_fn=healthz, port=10300)
+    print("demo console: http://127.0.0.1:10300/  (9300/9301 fake streams running)")
     try:
         await asyncio.Event().wait()
     finally:

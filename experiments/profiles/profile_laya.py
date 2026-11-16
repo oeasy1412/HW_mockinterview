@@ -1,16 +1,4 @@
-"""E1.3 profile_laya.py —— laya/rule 单句耗时（L/R，04 计划 §3）。
-
-要点（smoke/laya 坑 #5）：Router(models={"multilingual": 本地路径}) 显式重定向，
-杜绝英文检查点懒加载 421M hub 流量；preload 前后计时 → score.load_ms；
-首次 predict（含惰性初始化 ~575ms）丢弃不计；每模式 ×repeat 计时，
-输出 JSON 哈希校验确定性（smoke：10 次完全一致）。
-
-用法：
-  ...\\python.exe experiments\\profiles\\profile_laya.py --side client --repeat 10 ^
-      --out experiments\\results\\<run_id>
-
-依赖 laya==0.4.2（含 torch CPU）；模型缺文件 → 退出码 2（补救 scripts\\sync_models.py）。
-"""
+"""laya/rule 单句耗时 profiling（产出评分支路 L_i/R_i；首句惰性初始化 ~575ms 丢弃，JSON 哈希校验确定性）。"""
 
 from __future__ import annotations
 

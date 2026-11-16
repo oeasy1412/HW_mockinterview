@@ -1,16 +1,4 @@
-"""E1.1 profile_pose.py —— BlazePose 三档×分辨率×两端 fps（L_i/R_i，04 计划 §3）。
-
-复刻 smoke/pose/bench.py 方法：mp.solutions.pose.Pose(model_complexity=c,
-static_image_mode=False)（视频跟踪模式，检测器仅首帧跑）；每档预热 warmup 帧 →
-计时 n 帧；执行顺序打乱为 0→2→1（防热漂移）。
-
-用法：
-  D:\\mockinterview\\.venv\\Scripts\\python.exe experiments\\profiles\\profile_pose.py ^
-      --side server --n 60 --out experiments\\results\\<run_id>
-
-运行前置：models\\pose\\*.tflite 已预置（缺 → 退出码 2；补救 scripts\\seed_pose_models.py）
-或带代理首跑自动下载。依赖 mediapipe（未装 → 友好报错退出码 2）。
-"""
+"""BlazePose 三档×分辨率×fps profiling（产出姿态支路 L_i/R_i；缺 tflite 退出码 2，补救见 seed_pose_models.py）。"""
 
 from __future__ import annotations
 

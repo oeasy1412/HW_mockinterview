@@ -19,7 +19,7 @@ class Reason(str, Enum):
     EV_BW_DOWN = "EV_BW_DOWN"  # 带宽降，持续窗成立
     EV_BW_UP = "EV_BW_UP"  # 带宽恢复（跳档）
     EV_RTT_UP = "EV_RTT_UP"  # RTT 飙升（姿态延迟触发）
-    EV_DEV_OVERLOAD = "EV_DEV_OVERLOAD"  # 弱PC 效果信号过载（fps/RTF/laya 耗时）
+    EV_DEV_OVERLOAD = "EV_DEV_OVERLOAD"  # 效果信号过载（fps/RTF/laya；asr 位带方向 overload@生效侧）
     EV_SVR_OVERLOAD = "EV_SVR_OVERLOAD"  # 强PC R_i 劣化/网关排队
     EV_SVR_DEAD = "EV_SVR_DEAD"  # 心跳 3s 无响应（安全阀）
     EV_PERIODIC = "EV_PERIODIC"  # 5s 周期兜底重解
@@ -34,10 +34,10 @@ class Reason(str, Enum):
 POSE_TIER = ("c0", "c1", "c2")
 ASR_TIER = ("paraformer-large-int8", "zipformer-zh-14M-int8", "sensevoice-small-int8")  # 锁定档位串；尾部追加，[0]/[1] 序位语义不变
 SCORE_TIER = ("laya-322M", "rubric")
-# side→tier 唯一合法组合（C1/C2/C5 校验器与 l3_failback 共同引用点）；消费方一律引名勿手写字面量。
+# side→tier 合法组合单点定义；校验器与 failback 共同引用，消费方引名勿手写字面量。
 ASR_CLIENT_TIER = ASR_TIER[1]
 ASR_SERVER_TIER = ASR_TIER[0]
-#: C1 放行的 client 附加档（sensevoice 离线句级）；failback/材化仍只产出 zipformer。
+#: 弱PC 放行的 asr client 附加档（sensevoice 离线句级）；failback/材化仍只产出 zipformer。
 ASR_CLIENT_TIERS = (ASR_CLIENT_TIER, ASR_TIER[2])
 SCORE_CLIENT_TIER = SCORE_TIER[1]
 SCORE_SERVER_TIER = SCORE_TIER[0]
@@ -72,36 +72,33 @@ class PlacementConfig(BaseModel):
 
     @model_validator(mode="after")
     def _check(self) -> "PlacementConfig":
-        # ① assignments 三键齐备
+        # 三键齐备 + tier∈对应支路枚举
         missing = sorted(set(_BRANCH_TIERS) - set(self.assignments))
         if missing:
             raise ValueError(f"assignments missing branches: {missing}")
         for branch, asg in self.assignments.items():
-            # ② tier∈对应支路枚举
             if asg.tier not in _BRANCH_TIERS[branch]:
                 raise ValueError(
                     f"invalid tier {asg.tier!r} for branch {branch!r}; "
                     f"legal: {_BRANCH_TIERS[branch]}"
                 )
         asr = self.assignments["asr"]
-        # ③ C1: asr.side=client ⟹ tier∈ASR_CLIENT_TIERS（弱PC paraformer RTF 临界，禁用组合）
+        # asr side↔tier 合法组合：弱PC paraformer RTF 临界，禁本地
         if asr.side == "client" and asr.tier not in ASR_CLIENT_TIERS:
             raise ValueError(f"C1: asr on client requires tier in {ASR_CLIENT_TIERS}")
-        # ④ C2: asr.side=server ⟹ tier=ASR_SERVER_TIER
         if asr.side == "server" and asr.tier != ASR_SERVER_TIER:
             raise ValueError(f"C2: asr on server requires tier='{ASR_SERVER_TIER}'")
         score = self.assignments["score"]
-        # ⑤ C5: score.tier=SCORE_CLIENT_TIER ⟹ score.side=client（L3 兜底恒全本地）
+        # score 本地档恒全本地（L3 兜底形态）
         if score.tier == SCORE_CLIENT_TIER and score.side != "client":
             raise ValueError(f"C5: score tier='{SCORE_CLIENT_TIER}' requires side='client'")
         pose = self.assignments["pose"]
         fps = pose.params.get("fps")
         if "fps" in pose.params:
-            # ⑥ fps∈{30,15,10}
+            # fps 枚举；15fps 必配 320x240（正向联动由执行器做）
             if fps not in _POSE_FPS_LEGAL:
                 raise ValueError(f"pose.params fps must be in {sorted(_POSE_FPS_LEGAL)}, got {fps!r}")
             preset = pose.params.get("preset")
-            # ⑥ fps=15 且 preset 存在 ⟹ preset="320x240"（C3 正向由执行器联动）
             if fps == 15 and preset is not None and preset != "320x240":
                 raise ValueError(f"pose.params fps=15 requires preset='320x240', got {preset!r}")
         return self

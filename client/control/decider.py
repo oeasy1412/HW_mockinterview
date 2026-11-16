@@ -1,5 +1,5 @@
-"""DecisionFSM — 决策器状态机（决策器宿主 = client 进程）。
-完整 24 行转移表的唯一实现；_enter 是唯一状态写入口；决策主循环 100ms tick → 心跳观测 → 规则边沿 → 状态处置 → 冷却到期；FORCE 旁路迟滞与冷却，min-cut 内核经 solve 回调注入（策略模式缝）。"""
+"""DecisionFSM — 决策器状态机（宿主=client 进程；_enter 唯一状态写入口，24 行转移表唯一实现）。
+周期兜底=约束核查、事件/恢复才全量重解；FORCE ttl 钉住旁路一切；min-cut 经 solve 注入（策略模式缝）。"""
 
 from __future__ import annotations
 
@@ -9,16 +9,15 @@ from pydantic import BaseModel
 
 from common.costmodel.solver import MinCutSolution, MonitorSnapshot
 from common.schema.placement import (
-    Assignment, Branch, PlacementConfig, Reason, SCORE_SERVER_TIER,
-    check_epoch_monotonic, merge_epoch,
+    Assignment, Branch, PlacementConfig, Reason, SCORE_SERVER_TIER, merge_epoch,
 )
 from common.telemetry import wire_kind
 from common.util.clock import MonoClock
 from .events import EventRules, SignalSample, Thresholds
 from .rule_shell import apply as shell_apply
-from .rule_shell import ASR_CLIENT_TIERS, ASR_CLIENT_TIER, ASR_SERVER_TIER, tier_assignments, tier_by_band
+from .rule_shell import ASR_CLIENT_TIERS, ASR_CLIENT_TIER, ASR_SERVER_TIER, tier_assignments, tier_by_band, validate_only
 
-# 五态 = 基础架构.md §5.4 四态 + FAILBACK（安全阀触发后的决策面镜像状态）
+# 五态：稳定/评估/切换/冷却四态状态机 + FAILBACK（安全阀直切兜底后的决策面镜像态）
 STATES = ("STABLE", "EVALUATING", "SWITCHING", "COOLDOWN", "FAILBACK")
 
 
@@ -38,6 +37,8 @@ class SignalView(Protocol):
     def fps(self) -> float | None: ...
 
     def rtf(self) -> tuple[float | None, float | None]: ...
+
+    def asr_active_side(self) -> str | None: ...
 
     def laya(self) -> tuple[float | None, int, int]: ...
 
@@ -62,6 +63,7 @@ class DecisionConfig(BaseModel):
     ack_timeout_ms: float = 2000.0
     cooldown_s: float = 30.0
     failback_cooldown_s: float = 30.0
+    nack_backoff_ms: float = 2000.0  # NACK 退避窗：同 diff 被拒后的最小重评估间隔
     heartbeat_timeout_s: float = 3.0
     thresholds: Thresholds = Thresholds()
 
@@ -90,6 +92,7 @@ class DecisionFSM:
         self.reason: str | None = None
         self.cooldowns: dict[Branch, float] = {}
         self.pending_eval: str | None = None
+        self.nack_backoff_until_ms: float | None = None  # NACK 退避门（成功采纳/判死/重连时清）
         self.periodic_last_ms = 0.0
         self.snapshot_last_ms = 0.0  # 决策快照遥测上拍时间（STABLE 态独立计时，与周期评估同周期）
         self.forced_until_ms: float | None = None
@@ -130,6 +133,7 @@ class DecisionFSM:
             backlog_bytes=bl[1] if bl else None,
             fps=self.signals.fps(),
             rtf_ewma=rtf_ewma, rtf_p95=rtf_p95,
+            asr_side=self.signals.asr_active_side(),
             laya_ms=laya_ms, laya_over_streak=over, laya_under_streak=under,
             pose_svr_ms=self.signals.server_pose_ms(),
             laya_svr_ms=self.signals.server_score_ms(),
@@ -177,22 +181,30 @@ class DecisionFSM:
         self.rules.update(self._sample())
         dead = self.signals.heartbeat_dead
         if dead and self.state != "FAILBACK":
+            self.nack_backoff_until_ms = None  # 判死清退避门，免拖住重连恢复评估
             self._enter("FAILBACK", "EV_SVR_DEAD")  # 任一态心跳判死 → 进 FAILBACK
         elif self.state == "FAILBACK":
             if self.signals.heartbeat_alive:
                 self.recovery_eval = True
                 self._enter("EVALUATING", "EV_PERIODIC")  # FAILBACK 中重连成功 → 一次性恢复评估
         elif self.state in ("STABLE", "COOLDOWN"):
-            ev = self.rules.poll_rising_edges()
-            if ev:
-                self.pending_eval = ev  # 规则上升沿事件入队 → 进 EVALUATING
-                self._enter("EVALUATING", ev)
-            elif self._periodic_due():
-                self.periodic_last_ms = now_ms
-                self.pending_eval = "EV_PERIODIC"
-                self._enter("EVALUATING", "EV_PERIODIC")  # 周期评估到期 → 进 EVALUATING
+            if self.forced_until_ms is not None and now_ms < self.forced_until_ms:
+                pass  # FORCE ttl 窗内档位钉住：事件/周期评估挂起（实验矩阵需固定档跑批）
+            else:
+                ev = self.rules.poll_rising_edges()
+                if ev:
+                    self.pending_eval = ev  # 规则上升沿事件入队 → 进 EVALUATING
+                    self._enter("EVALUATING", ev)
+                elif self._periodic_due():
+                    self.periodic_last_ms = now_ms
+                    self.pending_eval = "EV_PERIODIC"
+                    self._enter("EVALUATING", "EV_PERIODIC")  # 周期评估到期 → 进 EVALUATING
         elif self.state == "EVALUATING":
-            self._evaluate()  # 评估：无差异回 STABLE / 被冷却压制 / 发 patch 进 SWITCHING
+            if (self.nack_backoff_until_ms is not None and now_ms < self.nack_backoff_until_ms) \
+                    or (self.forced_until_ms is not None and now_ms < self.forced_until_ms):
+                pass  # NACK 退避窗 / FORCE 钉住窗：停留不重评估
+            else:
+                self._evaluate()  # 评估：无差异回 STABLE / 被冷却压制 / 发 patch 进 SWITCHING
         elif self.state == "SWITCHING":
             self._check_ack_deadline(now_ms)  # ack 死线：继续等待 / 原样重发 / 判死进 FAILBACK
         self._expire_cooldowns(now_ms)  # 冷却到期：全部到期回 STABLE，否则维持
@@ -204,6 +216,17 @@ class DecisionFSM:
     def _evaluate(self) -> None:
         reason = self.pending_eval or "EV_PERIODIC"
         snap = self.signals.snapshot()
+        if snap.bw_ewma_mbps is None:
+            self._enter("STABLE", reason)  # 容量未测得：无测量不决策，保持配置初值
+            self.pending_eval = None
+            return
+        # 周期兜底 = 约束核查：现役档违反测得约束才纠正；事件触发/恢复评估才全量重解
+        # （内核最优 ≠ 必须迁移：用户/初值指定的模型归属优先，卡了也是指定模型）
+        if reason == "EV_PERIODIC" and not self.recovery_eval \
+                and validate_only(self.placement, snap, self.rules.restrictions()) is None:
+            self._enter("STABLE", reason)  # 现役档合法 → 保持，不向内核最优漂移
+            self.pending_eval = None
+            return
         sol = self.solve(snap)
         cand = self._materialize(sol, snap, reason)
         cand = shell_apply(cand, snap, self.rules.restrictions())
@@ -241,7 +264,7 @@ class DecisionFSM:
 
     def _materialize(self, sol: MinCutSolution, snap: MonitorSnapshot,
                      reason: str) -> PlacementConfig:
-        """调用点③：side←sol；pose tier 按 BW 频带；asr/score tier 由 side 经 C1/C2/C5。
+        """side←sol 解算；pose tier 按 BW 频带；asr/score tier 由 side 经 C1/C2/C5。
         client 端 asr 档漂移保留（_client_asr_tier）：部署配置指定的合法附加档不被周期材化回写。"""
         band = tier_by_band(snap.bw_ewma_mbps, self.cfg.thresholds)
         pose_tier = {"L0": "c2", "L1": "c1", "L2": "c1", "L3": "c0"}[band]
@@ -299,6 +322,7 @@ class DecisionFSM:
             self.emit_event("decider.event", {"event": "exec.fail",
                                               "epoch": self.patch["epoch"]})
             self.patch = None
+            self.nack_backoff_until_ms = None  # 判死清退避门
             self._enter("FAILBACK", "EV_SVR_DEAD")  # 重发仍无 ack → 判执行器失联（看门狗接管）
 
     def on_ack(self, ack: dict) -> None:
@@ -312,9 +336,11 @@ class DecisionFSM:
                                               "err": ack.get("error") or ack.get("payload", {}).get("err")})
             self.patch = None
             self.pending_eval = "EV_PERIODIC"
+            self.nack_backoff_until_ms = self._now_ms() + self.cfg.nack_backoff_ms  # 退避：同 diff 勿每 tick 重发
             self._enter("EVALUATING", "EV_PERIODIC")  # nack → 重评估（表外补充，见报告）
             return
         self.last_applied_ms = ack.get("applied_ms")
+        self.nack_backoff_until_ms = None  # 成功采纳即清退避门
         self.placement = self.patch["cfg"]
         now = self._now_ms()
         for b in self.patch["branches"]:
@@ -330,6 +356,7 @@ class DecisionFSM:
         """重连 hello：merge_epoch 采纳 + 30s 长冷却 + 一次性恢复评估位。"""
         merged = merge_epoch(self.epoch, int(msg.get("epoch", 0)))
         self.epoch = merged
+        self.nack_backoff_until_ms = None  # 重连恢复评估不被旧退避窗拖住
         now = self._now_ms()
         for b in ("pose", "asr", "score"):
             self.cooldowns[b] = now + self.cfg.failback_cooldown_s * 1000.0
