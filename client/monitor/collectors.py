@@ -58,7 +58,8 @@ class BacklogSampler:
 
 
 class HostStats:
-    """psutil cpu/mem/net_bps（2s）；battery 接口位恒不发射（schema 冻结无此 kind）。"""
+    """psutil cpu/mem/net_bps（2s）；battery 同周期采集——sensors_battery 缺失/异常
+    （台式机常态）返回 None 不发射（防御式，schema 已含 host.battery_pct）。"""
 
     def __init__(self, reporter: TelemetryClient, period_s: float = 2.0, *,
                  sleep: Callable[[float], Any] = asyncio.sleep,
@@ -88,6 +89,12 @@ class HostStats:
         self._reporter.emit("host.cpu_pct", float(cpu))
         self._reporter.emit("host.mem_pct", float(mem))
         self._reporter.emit("host.net_bps", float(net_bps))
+        try:
+            bat = p.sensors_battery()
+        except Exception:
+            bat = None  # 平台不支持/驱动异常：视为无电池
+        if bat is not None and bat.percent is not None:
+            self._reporter.emit("host.battery_pct", round(float(bat.percent), 1))
 
     async def run(self, *, stop: asyncio.Event | None = None) -> None:
         stop = stop or asyncio.Event()

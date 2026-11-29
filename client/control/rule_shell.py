@@ -1,4 +1,4 @@
-"""rule_shell — 规则外壳（外壳不算图、内核不写规则）：C1-C6 复断言 + 上行预算 + asr 过载逃离仲裁（位=overload@client 才动）。
+"""rule_shell — 规则外壳（外壳不算图、内核不写规则）：C1-C6 复断言 + 上行预算 + asr 过载逃离仲裁（位=overload@client 才动）+ host_overload 迁出本端 + bat_low 预算内钉远程。
 预算降阶序 = 视频→评分→语音（asr 最高，仅预算兜底与过载逃离时迁移）。"""
 
 from __future__ import annotations
@@ -139,6 +139,41 @@ def _arbitrate_asr(asg: dict[str, Assignment], restrictions: dict[str, str | Non
     return False
 
 
+def _to_server(branch: str) -> Assignment:
+    """本端支路 → server 归属（tier 取各支路 server 目录档，与 C1-C5 约束目录一致）。"""
+    if branch == "asr":
+        return Assignment(side="server", tier=ASR_SERVER_TIER)
+    if branch == "score":
+        return Assignment(side="server", tier=SCORE_SERVER_TIER)
+    return Assignment(side="server", tier="c1", params={"fps": 15, "preset": "320x240"})
+
+
+def _migrate_out_local(asg: dict[str, Assignment]) -> bool:
+    """host_overload 修正（与 asr overload@client 逃离同方向）：可动支路迁出本端到 server。"""
+    changed = False
+    for b in ("pose", "score", "asr"):
+        if asg[b].side == "client":
+            asg[b] = _to_server(b)
+            changed = True
+    return changed
+
+
+def _pin_remote_within_budget(asg: dict[str, Assignment], budget: float) -> bool:
+    """bat_low 修正（costmodel forbidden_local 语义）：省电偏好远程，但服从上行预算——
+    预算内把本端可动支路钉远程；预算不满足则维持本地（按 视频→评分→语音 序逐支路试钉）。"""
+    changed = False
+    for b in ("pose", "score", "asr"):
+        a = asg[b]
+        if a.side != "client":
+            continue
+        remote = _to_server(b)
+        delta = _branch_r(remote, b) - _branch_r(a, b)
+        if _remote_r_total(asg) + delta <= budget:
+            asg[b] = remote
+            changed = True
+    return changed
+
+
 def apply(cand: PlacementConfig, snap: MonitorSnapshot,
           restrictions: dict[str, str | None]) -> PlacementConfig:
     """C1-C6 复断言 + 上行预算 + 仲裁（对 schema 再断言一次，双保险）。"""
@@ -148,8 +183,12 @@ def apply(cand: PlacementConfig, snap: MonitorSnapshot,
     nominal = cand.tier
     _enforce_c_rules(asg, snap, restrictions)
     _arbitrate_asr(asg, restrictions)
+    if restrictions.get("host_overload") == "host_overload":  # 主机负载过高：迁出本端
+        _migrate_out_local(asg)
     # 预算：Σ R_bps(remote) ≤ bw×0.8；超限按 视频→评分→语音 逐阶降
     budget = snap.bw_ewma_mbps * BUDGET_SHARE
+    if restrictions.get("bat_low") == "bat_low":  # 低电省电：预算内钉远程，预算不满足维持本地
+        _pin_remote_within_budget(asg, budget)
     guard = 0
     while _remote_r_total(asg) > budget and guard < 16:
         guard += 1

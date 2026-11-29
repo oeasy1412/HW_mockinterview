@@ -45,6 +45,7 @@ from client.control.rule_shell import (
 from client.data.link import DataPlaneLink
 from client.monitor.backend_hooks import MonitoredBackend
 from client.monitor.collectors import BacklogSampler, HostStats
+from client.monitor.profiler import prof
 from client.monitor.probe_sender import ProbeConfig, ProbeSender
 from client.monitor.reporter import TelemetryClient
 from client.router.action_rules import ActionRules
@@ -77,6 +78,8 @@ def load_client_config(path: str) -> ClientConfig:
     """client_loopback.toml / client_weak.toml → ClientConfig（[control] 表 =
     DecisionConfig/Thresholds 键名直映射 + control_url/telemetry_url/probe 键）。"""
     raw = load_toml(resolve_repo_path(path))
+    from client.scene import apply_scene_env  # 场景注入（MOCKINTERV_SCENE），配置加载区最小改动
+    raw = apply_scene_env(raw)
     client = raw.get("client", {})
     control = dict(raw.get("control", {}))
     thresholds = Thresholds(**control.pop("thresholds", {}))
@@ -158,6 +161,7 @@ class ClientApp:
             local_sink=self.hub.on_telemetry,  # client 本地信号直喂
         )
         self.hub.attach_emitter(self.telemetry.emit)
+        prof.setup(self.telemetry.emit)  # 基线打点缝：MOCKINTERV_PROFILE=1 才真正注入
 
         # ---- 数据面链路（on_message 延迟绑 router）----
         uplink_mbps = float(cfg.link.get("uplink_bucket_mbps", 0.0) or 0.0)
@@ -519,8 +523,13 @@ class ClientApp:
             self._auto_advance()  # 结束语词表命中：直接切下一题
 
     def _on_pose(self, kp, side: str) -> None:
+        t0 = prof.now_ms()  # 打点钟（未启用时恒 0，零开销）
         self._bus.publish_binary(KIND_SKELETON,
                                  np.ascontiguousarray(kp.pts, dtype="<f4").tobytes())
+        # fault.ui_render_ms 口径：UI 层单次骨架发布（序列化+广播入队）耗时
+        prof.emit("fault.ui_render_ms", prof.now_ms() - t0)
+        # fault.pose_e2e_ms 口径：帧捕获(Frame.ts_ms，MonoClock 同钟)→骨架上屏端到端
+        prof.emit("fault.pose_e2e_ms", self.clock.now_ms() - kp.ts_ms)
         # L2 本地关键点上行的「是否上行」策略在 router（_maybe_upload_local_kpts
         # 经 kpts_uplink 回调到达此处）；app 只保留传输。
 

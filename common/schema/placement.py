@@ -29,6 +29,10 @@ class Reason(str, Enum):
     EV_BACKLOG = "EV_BACKLOG"  # 数据面发送积压（抢占信号）
     EV_RTT_DOWN = "EV_RTT_DOWN"  # RTT 恢复（EventRules 恢复沿）
     EV_DEV_RECOVER = "EV_DEV_RECOVER"  # 弱PC 效果信号恢复（patch reason 取基名，branch 走遥测）
+    EV_HOST_OVERLOAD = "EV_HOST_OVERLOAD"  # 主机 CPU/内存负载过高（任务书表 5：迁出本端）
+    EV_HOST_RECOVER = "EV_HOST_RECOVER"  # 主机负载恢复（迟滞对）
+    EV_BAT_LOW = "EV_BAT_LOW"  # 电量偏低（任务书表 5：省电偏好远程）
+    EV_BAT_RECOVER = "EV_BAT_RECOVER"  # 电量恢复（迟滞对）
 
 
 POSE_TIER = ("c0", "c1", "c2")

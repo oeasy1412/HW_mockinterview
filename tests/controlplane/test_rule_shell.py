@@ -191,3 +191,40 @@ def test_validate_only_legal_returns_none() -> None:
     # L1 总上行 2.124 Mbps → 预算口径需 bw ≥ 2.124/0.8 ≈ 2.66
     assert validate_only(cand, _snap(bw=3.0), _NO_REST) is None
     assert validate_only(cand, _snap(bw=2.1), _NO_REST) == "BUDGET"  # 预算紧 → 交 apply 降阶
+
+
+_ALL_LOCAL = lambda: _cfg(  # noqa: E731  L3 形态：三支路全本端
+    Assignment(side="client", tier="c0", params={"fps": 30, "preset": "640x480"}),
+    Assignment(side="client", tier="zipformer-zh-14M-int8"),
+    Assignment(side="client", tier="rubric"), tier="L3")
+
+
+def test_bat_low_pins_remote_within_budget() -> None:
+    rest = {"pose": None, "asr": None, "score": None, "host_overload": None,
+            "bat_low": "bat_low"}
+    # bw=10 → 预算 8：pose 2.1 + asr 0.024 ≪ 8 → 三支路全部钉远程
+    out = apply(_ALL_LOCAL(), _snap(bw=10.0), rest)
+    assert all(out.assignments[b].side == "server" for b in ("pose", "asr", "score"))
+    assert validate_only(out, _snap(bw=10.0), rest) is None
+
+
+def test_bat_low_budget_exceeded_keeps_local() -> None:
+    rest = {"pose": None, "asr": None, "score": None, "host_overload": None,
+            "bat_low": "bat_low"}
+    # bw=2 → 预算 1.6：pose 钉远程需 2.1 超预算 → 维持本地；asr 0.024 / score 0 预算内 → 钉远程
+    out = apply(_ALL_LOCAL(), _snap(bw=2.0), rest)
+    assert out.assignments["pose"].side == "client"
+    assert out.assignments["asr"].side == "server"
+    assert out.assignments["score"].side == "server"
+
+
+def test_no_bat_low_bit_keeps_user_assignment() -> None:
+    out = apply(_ALL_LOCAL(), _snap(bw=10.0), _NO_REST)
+    assert all(out.assignments[b].side == "client" for b in ("pose", "asr", "score"))
+
+
+def test_host_overload_migrates_out_local() -> None:
+    rest = {"pose": None, "asr": None, "score": None, "host_overload": "host_overload",
+            "bat_low": None}
+    out = apply(_ALL_LOCAL(), _snap(bw=10.0), rest)
+    assert all(out.assignments[b].side == "server" for b in ("pose", "asr", "score"))

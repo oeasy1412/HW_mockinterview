@@ -206,7 +206,8 @@ def test_priority_ordering_with_pending() -> None:
 
 def test_restrictions_initial_all_none() -> None:
     r = _mk()
-    assert r.restrictions() == {"pose": None, "asr": None, "score": None}
+    assert r.restrictions() == {"pose": None, "asr": None, "score": None,
+                                "host_overload": None, "bat_low": None}
 
 
 def test_signal_missing_dormant() -> None:
@@ -214,7 +215,53 @@ def test_signal_missing_dormant() -> None:
     for i in range(200):
         r.update(_s(i * 0.1))
     assert r.poll_rising_edges() is None
-    assert r.restrictions() == {"pose": None, "asr": None, "score": None}
+    assert r.restrictions() == {"pose": None, "asr": None, "score": None,
+                                "host_overload": None, "bat_low": None}
+
+
+def test_host_overload_triggers_holds_and_recovers() -> None:
+    r = _mk()
+    for i in range(100):  # 9.9s < 10s 窗
+        r.update(_s(i * 0.1, cpu_pct=90.0))
+    assert r.poll_rising_edges() is None
+    r.update(_s(10.0, cpu_pct=90.0))
+    assert r.poll_rising_edges() == "EV_HOST_OVERLOAD"
+    assert r.restrictions()["host_overload"] == "host_overload"
+    # 迟滞带 70~85：不复位也不重触发
+    r.update(_s(11.0, cpu_pct=75.0))
+    assert r.poll_rising_edges() is None
+    assert r.restrictions()["host_overload"] == "host_overload"
+    # 恢复：cpu<70 持 30s → 清位
+    for i in range(301):  # 11.1 ~ 41.1
+        r.update(_s(11.1 + i * 0.1, cpu_pct=60.0))
+    assert r.restrictions()["host_overload"] is None
+
+
+def test_bat_low_triggers_none_dormant_and_recovers() -> None:
+    r = _mk()
+    for i in range(100):
+        r.update(_s(i * 0.1, bat_pct=15.0))
+    assert r.poll_rising_edges() is None
+    r.update(_s(10.0, bat_pct=15.0))
+    assert r.poll_rising_edges() == "EV_BAT_LOW"
+    assert r.restrictions()["bat_low"] == "bat_low"
+    # 迟滞带 20~30：不恢复
+    r.update(_s(11.0, bat_pct=25.0))
+    assert r.restrictions()["bat_low"] == "bat_low"
+    # 恢复：>30 持 30s → 清位
+    for i in range(301):
+        r.update(_s(11.1 + i * 0.1, bat_pct=40.0))
+    assert r.restrictions()["bat_low"] is None
+
+
+def test_bat_missing_dormant() -> None:
+    r = _mk()
+    for i in range(120):
+        r.update(_s(i * 0.1, bat_pct=None))
+    assert r.poll_rising_edges() is None
+    assert r.restrictions()["bat_low"] is None
+
+
 def test_bw_down_recovery_cycle_via_tier_change() -> None:
     """降档后 tier 变化 → 下界变化 → 条件失效 → latch 复位（自然迟滞）。"""
     box = {"tier": "L0"}

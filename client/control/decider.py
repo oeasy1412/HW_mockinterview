@@ -50,6 +50,12 @@ class SignalView(Protocol):
 
     def server_backlog_bytes(self) -> int | None: ...
 
+    def host_cpu(self) -> float | None: ...
+
+    def host_mem(self) -> float | None: ...
+
+    def host_bat(self) -> float | None: ...
+
     def snapshot(self) -> MonitorSnapshot: ...
 
     def maybe_emit_rtt(self, now_ms: float) -> None: ...
@@ -138,6 +144,9 @@ class DecisionFSM:
             pose_svr_ms=self.signals.server_pose_ms(),
             laya_svr_ms=self.signals.server_score_ms(),
             svr_backlog_bytes=self.signals.server_backlog_bytes(),
+            cpu_pct=self.signals.host_cpu(),
+            mem_pct=self.signals.host_mem(),
+            bat_pct=self.signals.host_bat(),
         )
 
     def _periodic_due(self) -> bool:

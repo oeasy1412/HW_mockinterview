@@ -1,4 +1,5 @@
-"""SignalHub — 六信号聚合（宿主 = client 进程，本地直喂不过网）；snapshot() 为决策器评估入口，R_bps 由 placement 确定性导出。
+"""SignalHub — 信号聚合（rtt/bw/backlog/pose_fps/asr_rtf/score_laya + host cpu/mem/battery；
+宿主 = client 进程，本地直喂不过网，host 数据亦含 server 侧回灌）；snapshot() 为决策器评估入口，R_bps 由 placement 确定性导出。
 R_bps 数值单点 = common/costmodel/params.py（勿复述）；laya streak 阈值经 Thresholds 注入（与 EventRules 同一实例）。"""
 
 from __future__ import annotations
@@ -159,7 +160,7 @@ class SignalHub:
                 rd = v.get("rtt_data_ms")
                 if rd is not None:
                     self.on_rtt_data(float(rd))
-            elif kind in ("host.cpu_pct", "host.mem_pct", "host.net_bps"):
+            elif kind in ("host.cpu_pct", "host.mem_pct", "host.net_bps", "host.battery_pct"):
                 self._host[kind] = (float(v.get("value", 0.0)), now)
 
     def _active_side(self, branch: str) -> str | None:
@@ -256,6 +257,22 @@ class SignalHub:
         if b and self._clock.now_ms() - b[2] <= FRESH_MS:
             return b[1]
         return None
+
+    def _host_get(self, kind: str) -> float | None:
+        """host.* 信号查询（5s 新鲜度，惯例同其余信号；数据源含 server 侧回灌）。"""
+        kv = self._host.get(kind)
+        if kv is None or self._clock.now_ms() - kv[1] > FRESH_MS:
+            return None
+        return kv[0]
+
+    def host_cpu(self) -> float | None:
+        return self._host_get("host.cpu_pct")
+
+    def host_mem(self) -> float | None:
+        return self._host_get("host.mem_pct")
+
+    def host_bat(self) -> float | None:
+        return self._host_get("host.battery_pct")
 
     def backlog(self) -> tuple[int, int] | None:
         """主信号=client；副=server；取 5s 内新鲜的 (frames, bytes)。"""

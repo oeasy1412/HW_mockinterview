@@ -15,6 +15,7 @@ from common.schema.messages import MsgType, Envelope
 from common.util.logging import get_logger
 
 from client.data.link import DataPlaneLink
+from client.monitor.profiler import prof
 
 log = get_logger("dataplane.stubs")
 
@@ -92,10 +93,13 @@ class RemotePoseBackend:
     # PoseBackend Protocol -------------------------------------------------
     def estimate(self, frame: Frame) -> Keypoints | None:
         fut = self._futures.new(frame.frame_seq)
+        t0 = prof.now_ms()
         ok = self.link.send(MsgType.POSE_FRAME_UP, ref=frame.frame_seq,
                             meta={"w": frame.width, "h": frame.height, "q": self.quality,
                                   "fps_target": self.fps_target},
                             payload=frame.jpeg)
+        # fault.pose_pack_us 口径：远端姿态路径帧信封校验+入队（pack）耗时；本地路径不发射
+        prof.emit("fault.pose_pack_us", prof.now_ms() - t0)
         if not ok:
             self._futures.pop(frame.frame_seq)
             return None

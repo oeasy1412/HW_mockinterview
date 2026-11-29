@@ -18,6 +18,7 @@ from common.util.clock import MonoClock
 from common.util.logging import get_logger
 
 from client.router.subtitle_anchor import SubtitleAnchor
+from client.monitor.profiler import prof
 
 log = get_logger("dataplane.router")
 
@@ -131,6 +132,7 @@ class BranchRouter:
         # 句状态（client 单点分配，永不归零；sid 从 1 起，0 保留）
         self._sid = 0
         self._sid_open = False
+        self._sid_first_partial_done = False  # 当前句首条 partial 是否已打点（每句一次）
         self._sid_final_text: dict[int, str] = {}
         self._score_pending_cfg: PlacementConfig | None = None
 
@@ -444,12 +446,18 @@ class BranchRouter:
             if asg.side == "client":
                 be = self._asr_engine or self.asr_local.get(asg.tier)
                 if be is not None:
+                    t0 = prof.now_ms()
                     outs = be.transcribe(c)
+                    # fault.asr_decode_ms 口径：单音频块（含 PCM/Opus 解码与引擎转写）耗时
+                    prof.emit("fault.asr_decode_ms", prof.now_ms() - t0)
             else:
                 be = self.asr_remote
                 if be is not None:
                     be.vad_state = vad
+                    t0 = prof.now_ms()
                     outs = be.transcribe(c)
+                    # fault.asr_decode_ms 口径：远端桩逐块提交（同口径对齐本地）
+                    prof.emit("fault.asr_decode_ms", prof.now_ms() - t0)
         except Exception:  # noqa: BLE001
             log.exception("asr feed failed")
             return []
@@ -474,6 +482,12 @@ class BranchRouter:
                 continue
             shown.append(Transcription(text=text, final=t.final,
                                        sentence_id=t.sentence_id, ts_ms=t.ts_ms))
+            # fault.asr_first_partial_ms 口径：VAD 开句(_sid_open_ms)→首条 partial 到达
+            # UI 交付点（on_subtitle 前）；每句只记首条，钟为 router 本地 MonoClock
+            if (not t.final and self._sid_open and not self._sid_first_partial_done):
+                self._sid_first_partial_done = True
+                prof.emit("fault.asr_first_partial_ms",
+                          self.clock.now_ms() - self._sid_open_ms)
             if self.on_subtitle is not None:
                 self.on_subtitle(t.sentence_id, text, t.final, t.ts_ms)
         if self.anchor.fork_count:
@@ -489,6 +503,7 @@ class BranchRouter:
             self._sid += 1
             self._sid_open = True
             self._sid_open_ms = self.clock.now_ms()
+            self._sid_first_partial_done = False  # 新句重新等待首条 partial
             asg = self.placement.assignments["asr"]
             if asg.side == "client":
                 self._asr_engine = self._asr_engine or self.asr_local.get(asg.tier)

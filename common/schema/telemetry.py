@@ -12,7 +12,7 @@ from .placement import Branch, Side
 TELEMETRY_KINDS: tuple[str, ...] = (
     "net.rtt_ms", "net.bw_probe", "ws.backlog_bytes",
     "pose.fps", "pose.infer_ms", "asr.rtf", "score.infer_ms",
-    "host.cpu_pct", "host.mem_pct", "host.net_bps",
+    "host.cpu_pct", "host.mem_pct", "host.net_bps", "host.battery_pct",
     "placement.changed",
 )  # kind 常量表；SDK 从此 import，不重复定义
 

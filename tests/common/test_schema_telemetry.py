@@ -18,7 +18,7 @@ def _ev(**kw) -> TelemetryEvent:
 def test_kind_table_shape() -> None:
     assert "net.rtt_ms" in TELEMETRY_KINDS
     assert "placement.changed" in TELEMETRY_KINDS
-    assert len(TELEMETRY_KINDS) == 11
+    assert len(TELEMETRY_KINDS) == 12
 
 
 def test_legal_fixed_kinds() -> None:

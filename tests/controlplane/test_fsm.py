@@ -105,6 +105,15 @@ class _Hub:
     def server_backlog_bytes(self):
         return 0
 
+    def host_cpu(self):
+        return None
+
+    def host_mem(self):
+        return None
+
+    def host_bat(self):
+        return None
+
     def rtt_ewma(self):
         return 40.0
 

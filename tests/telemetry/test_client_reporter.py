@@ -155,3 +155,52 @@ def test_emit_thread_safety_and_seq_monotonic() -> None:
     evs = tc._drain_outq()
     seqs = sorted(e.seq for e in evs)
     assert seqs == list(range(800))
+
+
+def test_hoststats_battery_present_emits_rounded() -> None:
+    class _Bat:
+        percent = 77.44
+
+    class _Ps:
+        def cpu_percent(self, interval=None):
+            return 10.0
+
+        def virtual_memory(self):
+            return type("M", (), {"percent": 20.0})()
+
+        def net_io_counters(self):
+            return type("IO", (), {"bytes_sent": 0, "bytes_recv": 0})()
+
+        def sensors_battery(self):
+            return _Bat()
+
+    tc = TelemetryClient("ws://127.0.0.1:1")
+    HostStats(tc, psutil_mod=_Ps(), clock=_StepClock()).sample_once()
+    bat = [e for e in tc._drain_outq() if e.kind == "host.battery_pct"]
+    assert len(bat) == 1
+    assert bat[0].value == 77.4  # round(percent, 1)
+
+
+def test_hoststats_battery_missing_branches_silent() -> None:
+    # 台式机常态两分支：sensors_battery 返回 None / 直接抛异常 → 均不发射
+    class _PsNone:
+        def cpu_percent(self, interval=None):
+            return 10.0
+
+        def virtual_memory(self):
+            return type("M", (), {"percent": 20.0})()
+
+        def net_io_counters(self):
+            return type("IO", (), {"bytes_sent": 0, "bytes_recv": 0})()
+
+        def sensors_battery(self):
+            return None
+
+    class _PsRaise(_PsNone):
+        def sensors_battery(self):
+            raise AttributeError("no sensors_battery on this platform")
+
+    for ps in (_PsNone(), _PsRaise()):
+        tc = TelemetryClient("ws://127.0.0.1:1")
+        HostStats(tc, psutil_mod=ps, clock=_StepClock()).sample_once()
+        assert all(e.kind != "host.battery_pct" for e in tc._drain_outq())

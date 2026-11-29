@@ -96,6 +96,8 @@ async def fake_telemetry(hub: TelemetryHub, prober: BWProber) -> None:
         _fake_event(hub, seq, "server", "score.infer_ms",
                     {"infer_ms": round(random.uniform(90, 180), 1), "side": "server"})
         _fake_event(hub, seq, "server", "host.cpu_pct", round(random.uniform(20, 45), 1))
+        _fake_event(hub, seq, "client", "host.battery_pct",
+                    round(random.uniform(12, 95), 1))  # 无电池机器演示低电触发：随机跨 20 触发阈
         await asyncio.sleep(1.0)
 
 

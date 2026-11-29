@@ -14,6 +14,8 @@ from common.backends.base import ScoreBackend
 from common.backends.types import ScoreResult
 from common.engines.score_engine import RuleBackend
 
+from client.monitor.profiler import prof
+
 RemoteSubmit = Callable[[int, str, str], Future]
 OnResult = Callable[[ScoreResult, float], None]
 
@@ -80,11 +82,13 @@ class SentenceDispatcher:
             return
         self._done.add(sid)
         self._stats["submitted"] += 1  # 接受评分的句（本地/远端同计）
+        t_submit = time.perf_counter()  # 评分提交时刻（score_e2e 打点起点）
         if self._remote_submit is None:
             result = dataclasses.replace(self._local.score(text, rubric_id), sentence_id=sid,
                                          rubric_id=rubric_id)
             self._stats["completed"] += 1
-            self._emit(result, ts_ms)
+            # fault.score_e2e_ms 口径：句提交评分→结果交付上屏回调（含本地推理）
+            self._emit(result, ts_ms, (time.perf_counter() - t_submit) * 1000.0)
             return
         future = self._remote_submit(sid, text, rubric_id)
         pending = _Pending(
@@ -122,7 +126,9 @@ class SentenceDispatcher:
                     self._stats["completed"] += 1
                     if p.settled_seq > p.close_seq:
                         self._stats["straggler"] += 1  # 完成时刻已越过后续句边界
-                    self._emit(result, p.ts_ms)
+                    # fault.score_e2e_ms 口径（远端路径）：提交→future 结算交付
+                    self._emit(result, p.ts_ms,
+                               (time.perf_counter() - p.submitted_at) * 1000.0)
                     results.append(result)
                     continue
                 # 异常（远端桩超时抛 ScoreTimeout）或取消 → 规则兜底并计数
@@ -138,10 +144,15 @@ class SentenceDispatcher:
         result = dataclasses.replace(self._fallback.score(p.text, p.rubric_id), sentence_id=sid,
                                      rubric_id=p.rubric_id)
         self._stats["fallback"] += 1
-        self._emit(result, p.ts_ms)
+        # 兜底路径同口径：提交→fallback 结果交付
+        self._emit(result, p.ts_ms, (time.perf_counter() - p.submitted_at) * 1000.0)
         return result
 
-    def _emit(self, result: ScoreResult, ts_ms: float) -> None:
+    def _emit(self, result: ScoreResult, ts_ms: float,
+              e2e_ms: float | None = None) -> None:
+        # score_e2e 打点：e2e_ms 为空（理论不可达）时跳过，不打断上屏
+        if e2e_ms is not None:
+            prof.emit("fault.score_e2e_ms", e2e_ms)
         if self._on_result is not None:
             self._on_result(result, ts_ms)
 

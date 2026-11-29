@@ -26,6 +26,8 @@ class MonitoredBackend:
         self._fps_ewma = Ewma(0.2)
         self._rtf_ewma = Ewma(0.2)
         self._rtf_win = RateWindow(cap=20)
+        self._sent_audio_ms = 0.0  # 当前句累计音频时长（rtf 分母）
+        self._decode_ms = 0.0      # 当前句累计解码耗时（rtf 分子）
         self._last_fps_emit = 0.0
 
     # ---- 透传属性 ----
@@ -60,6 +62,8 @@ class MonitoredBackend:
         dt_ms = (self._perf() - t0) * 1000.0
         audio_ms = float(getattr(chunk, "pcm_ms", 0.0) or 0.0)
         if audio_ms > 0:
+            self._sent_audio_ms += audio_ms  # 句内音频累计（rtf 分母）
+            self._decode_ms += dt_ms         # 句内解码累计（rtf 分子；收口 flush 只补尾）
             rtf = dt_ms / audio_ms
             self._rtf_ewma.update(rtf)
             self._rtf_win.push(rtf, self._perf())
@@ -70,11 +74,28 @@ class MonitoredBackend:
                 pass
             has_final = any(getattr(t, "final", False) for t in out)
             if has_final:
+                self._sent_audio_ms = 0.0  # 经 transcribe 的 final：发射后清零防 close 双计
                 self._rep.emit("asr.rtf", {
                     "rtf_last": round(rtf, 4),
                     "rtf_ewma": round(self._rtf_ewma.value, 4),
                     "p95": round(p95, 4) if p95 is not None else None,
                 }, branch="asr")
+        return out
+
+    def close_sentence(self) -> Any:
+        """句收口包装：本地引擎的 final 经 close_sentence 产出（transcribe 只出 partial）。
+        asr.rtf 口径 = 句内逐块解码耗时累计 / 句内累计音频时长（收口 flush 耗时并入分子）；
+        经 transcribe 的 final 路径（历史兼容）发射后各自清零累计，避免双计。"""
+        t0 = self._perf()
+        out = self._inner.close_sentence()
+        self._decode_ms += (self._perf() - t0) * 1000.0
+        if getattr(out, "final", False) and self._sent_audio_ms > 0:
+            self._rep.emit("asr.rtf", {
+                "rtf_last": round(self._decode_ms / self._sent_audio_ms, 4),
+                "rtf_ewma": round(self._rtf_ewma.value, 4),
+            }, branch="asr")
+        self._sent_audio_ms = 0.0
+        self._decode_ms = 0.0
         return out
 
     # ---- score ----

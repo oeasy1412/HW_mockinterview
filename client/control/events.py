@@ -43,6 +43,14 @@ class Thresholds(BaseModel):
     laya_hold_up_n: int = 10
     svr_overload_hold_s: float = 5.0    # 待校准
     svr_backlog_bytes: int = 262144
+    host_cpu_over_pct: float = 85.0     # EV_HOST_OVERLOAD 触发阈（任务书表 5：CPU/内存负载过高）
+    host_cpu_recover_pct: float = 70.0  # 迟滞恢复阈
+    host_cpu_hold_down_s: float = 10.0  # 触发持续窗
+    host_cpu_hold_up_s: float = 30.0    # 恢复持续窗
+    bat_low_pct: float = 20.0           # EV_BAT_LOW 触发阈（任务书表 5：电量偏低）
+    bat_recover_pct: float = 30.0       # 迟滞恢复阈
+    bat_hold_down_s: float = 10.0       # 触发持续窗
+    bat_hold_up_s: float = 30.0         # 恢复持续窗
 
 
 BW_DOWN_BOUND = {"L0": "bw_l0_down", "L1": "bw_l1_down", "L2": "bw_l2_down"}
@@ -68,6 +76,9 @@ class SignalSample:
     laya_svr_ms: float | None = None
     svr_backlog_bytes: int | None = None
     asr_side: str | None = None  # 采样时 asr 生效侧（限制位方向 overload@side 的来源）
+    cpu_pct: float | None = None  # 主机 CPU 负载（None=无数据 → host_overload 规则休眠）
+    mem_pct: float | None = None  # 主机内存负载
+    bat_pct: float | None = None  # 电池电量（None=无电池 → bat_low 规则休眠）
 
 
 EventId = str  # "EV_BW_DOWN"|"EV_BACKLOG"|"EV_BW_UP"|"EV_RTT_UP"|"EV_RTT_DOWN"
@@ -92,9 +103,14 @@ class EventRules:
     PRIORITY: tuple[str, ...] = (
         "EV_BACKLOG", "EV_BW_DOWN",
         "EV_DEV_OVERLOAD:asr", "EV_DEV_OVERLOAD:score", "EV_DEV_OVERLOAD:pose",
+        "EV_HOST_OVERLOAD", "EV_BAT_LOW",
         "EV_RTT_UP", "EV_SVR_OVERLOAD", "EV_BW_UP", "EV_RTT_DOWN",
         "EV_DEV_RECOVER:asr", "EV_DEV_RECOVER:score", "EV_DEV_RECOVER:pose",
+        "EV_HOST_RECOVER", "EV_BAT_RECOVER",
     )
+
+    # 非 branch 限制位键（host/battery 规则写此两位，rule_shell 仲裁读取；与支路位共享 restrictions 表）
+    HOST_KEYS = ("host_overload", "bat_low")
 
     def __init__(self, th: Thresholds, tier_provider: Callable[[], str], *,
                  svr_pose_baseline_ms: float = 0.0) -> None:
@@ -103,7 +119,8 @@ class EventRules:
         self._svr_pose_baseline_ms = svr_pose_baseline_ms
         self._rules: dict[str, _Rule] = {e: _Rule() for e in self.PRIORITY}
         self._pending: list[str] = []
-        self._restrictions: dict[str, str | None] = dict.fromkeys(BRANCHES)
+        self._restrictions: dict[str, str | None] = dict.fromkeys(
+            (*BRANCHES, *self.HOST_KEYS))
         self._backlog_ok_since: float | None = None  # EV_BACKLOG 恢复（仅复位 latch）
 
     # ---- 阈值映射 ----
@@ -190,6 +207,20 @@ class EventRules:
             or (s.svr_backlog_bytes is not None and s.svr_backlog_bytes > th.svr_backlog_bytes)
         hold("EV_SVR_OVERLOAD", svr, th.svr_overload_hold_s)
 
+        # 主机负载（任务书表 5：CPU/内存负载过高 → 迁出本端；迟滞对，None=无数据休眠）
+        hold("EV_HOST_OVERLOAD",
+             s.cpu_pct is not None and s.cpu_pct > th.host_cpu_over_pct,
+             th.host_cpu_hold_down_s)
+        hold("EV_HOST_RECOVER",
+             s.cpu_pct is not None and s.cpu_pct < th.host_cpu_recover_pct,
+             th.host_cpu_hold_up_s)
+
+        # 电量偏低（任务书表 5：低电 → 省电偏好远程；迟滞对，None=无电池休眠）
+        hold("EV_BAT_LOW", s.bat_pct is not None and s.bat_pct < th.bat_low_pct,
+             th.bat_hold_down_s)
+        hold("EV_BAT_RECOVER", s.bat_pct is not None and s.bat_pct > th.bat_recover_pct,
+             th.bat_hold_up_s)
+
         # 限制位维护：过载置位（asr 位带方向 overload@生效侧，仲裁据此定逃离方向）/ 恢复清位
         for b in BRANCHES:
             if self._rules[f"EV_DEV_OVERLOAD:{b}"].latched and self._restrictions[b] is None:
@@ -200,6 +231,18 @@ class EventRules:
                     self._restrictions[b] = None
                 self._rules[f"EV_DEV_RECOVER:{b}"].reset()  # 恢复位不保 latch，清 held_since 防条件常态时反复触发
                 # 但恢复事件仍保留在 pending 里供 FSM 消费
+
+        # host/bat 限制位维护（与支路位同一张 restrictions 表；恢复对同迟滞惯例）
+        if self._rules["EV_HOST_OVERLOAD"].latched:
+            self._restrictions["host_overload"] = "host_overload"
+        if self._rules["EV_HOST_RECOVER"].latched:
+            self._restrictions["host_overload"] = None
+            self._rules["EV_HOST_RECOVER"].reset()
+        if self._rules["EV_BAT_LOW"].latched:
+            self._restrictions["bat_low"] = "bat_low"
+        if self._rules["EV_BAT_RECOVER"].latched:
+            self._restrictions["bat_low"] = None
+            self._rules["EV_BAT_RECOVER"].reset()
 
     # ---- 出队 ----
 
