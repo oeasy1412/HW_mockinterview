@@ -26,11 +26,17 @@ def telemetry_handler(hub: TelemetryHub):
         sender_task = asyncio.create_task(_pump(hub, q, ws))
         try:
             async for raw in ws:
-                try:
-                    ev = TelemetryEvent.model_validate_json(raw)
-                except Exception:
-                    continue  # 非法行丢弃（不中断通道）
-                await hub.publish(ev, exclude=q)
+                # client 批量帧=多行 JSONL（reporter._send_batch 一次帧发多条）；
+                # 整帧 model_validate_json 会把整批丢掉（只有零星单事件帧幸存）——必须逐行解析
+                for line in str(raw).split("\n"):
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        ev = TelemetryEvent.model_validate_json(line)
+                    except Exception:
+                        continue  # 非法行丢弃（不中断通道）
+                    await hub.publish(ev, exclude=q)
         except websockets.exceptions.ConnectionClosed:
             pass
         except Exception:
