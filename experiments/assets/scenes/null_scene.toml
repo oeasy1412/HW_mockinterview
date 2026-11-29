@@ -1,0 +1,8 @@
+# null_scene —— 空源兜底场景：与 configs/client_weak.toml 现行为等价
+# （null 摄像头 = person.jpg 循环器；null 麦克风 = 默认 wav 实时重放）
+name = "null_scene"
+duration_s = 180
+video_source = "null"                       # "null" → camera.device = "null"（person.jpg 循环）
+audio_source = ["models/asr_paraformer/0.wav"]  # null 麦克风默认重放 wav（与 client_weak 现行为一致）
+questions = ""
+pose_tier = "c0"

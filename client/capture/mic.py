@@ -9,6 +9,7 @@ import threading
 import time
 import wave
 from collections import deque
+from pathlib import Path
 
 from common.backends.types import AudioChunk
 from common.util.clock import MonoClock, sleep_until
@@ -36,6 +37,10 @@ class MicWorker(threading.Thread):
         self._is_null = device == "null"
         self._device: int | None = None if self._is_null else int(device)
         self._wav_path = resolve_repo_path(cfg.get("wav") or DEFAULT_WAV)
+        # 播放列表：audio_source（wav 路径列表）顺序播放、播完循环；缺省回退单 wav 键
+        self._playlist: list[Path] = [
+            resolve_repo_path(p) for p in (cfg.get("audio_source") or [])
+        ] or [self._wav_path]
         self._loop = bool(cfg.get("loop", False))
         self._clock = clock or MonoClock()
         self._halt = threading.Event()
@@ -81,20 +86,25 @@ class MicWorker(threading.Thread):
             consumer.join(2.0)
 
     def _run_null(self) -> None:
-        """wav → 100ms 切片，sleep 节流实时重放；EOF：loop=False 停止产出（线程保持可 stop）。"""
-        pcm = self._read_wav()
-        if len(pcm) % CHUNK_BYTES:  # 零头补零成整块（chunk 契约恒 3200B）
-            pcm += b"\x00" * (CHUNK_BYTES - len(pcm) % CHUNK_BYTES)
+        """wav → 100ms 切片，sleep 节流实时重放；播放列表顺序播放、播完循环；
+        loop=False 时播完列表即停止产出（线程保持可 stop）。"""
+        chunks: list[bytes] = []  # 预切好的整块序列（每文件零头补零成整块）
+        log.info("mic playlist: %d 个 wav（顺序播放、播完循环）", len(self._playlist))
+        for wav_path in self._playlist:
+            pcm = self._read_wav_path(wav_path)
+            if len(pcm) % CHUNK_BYTES:
+                pcm += b"\x00" * (CHUNK_BYTES - len(pcm) % CHUNK_BYTES)
+            chunks.extend(pcm[pos:pos + CHUNK_BYTES] for pos in range(0, len(pcm), CHUNK_BYTES))
         next_t = self._clock.now_ms()
         pos = 0
         while not self._halt.is_set():
-            if pos >= len(pcm):
+            if pos >= len(chunks):
                 if not self._loop:
                     self._halt.wait()
                     continue
                 pos = 0
-            self._push_raw(pcm[pos:pos + CHUNK_BYTES])
-            pos += CHUNK_BYTES
+            self._push_raw(chunks[pos])
+            pos += 1
             next_t += CHUNK_MS  # 实时重放：时间基真实消耗
             now = self._clock.now_ms()
             if next_t <= now:
@@ -170,10 +180,13 @@ class MicWorker(threading.Thread):
             self._backlog_warned = False
 
     def _read_wav(self) -> bytes:
-        with wave.open(str(self._wav_path), "rb") as w:
+        return self._read_wav_path(self._wav_path)
+
+    def _read_wav_path(self, wav_path: Path) -> bytes:
+        with wave.open(str(wav_path), "rb") as w:
             if w.getframerate() != SAMPLE_RATE or w.getnchannels() != 1 or w.getsampwidth() != 2:
                 raise ValueError(
-                    f"wav must be 16k mono s16le: {self._wav_path}"
+                    f"wav must be 16k mono s16le: {wav_path}"
                     f" (got {w.getframerate()}Hz x{w.getnchannels()} {w.getsampwidth() * 8}bit)"
                 )
             return w.readframes(w.getnframes())

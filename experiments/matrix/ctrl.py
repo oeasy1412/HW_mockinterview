@@ -44,7 +44,9 @@ def clear_payload() -> dict[str, Any]:
 
 
 class ControlSession:
-    """server:9300 控制通道会话；记录每条命令 (t, cmd, payload, resp) 供 runner 落 notes。"""
+    """server:9300 控制通道会话；记录每条命令 (t, cmd, payload, resp) 供 runner 落 notes。
+    注意：仅适合短交互（连上→发→收→关）；长空闲会话会被 websockets keepalive 判死
+    （1011 ping timeout），runner 场景请用下方 send_cmd/begin_run_cmd/end_run_cmd。"""
 
     def __init__(self, uri: str, recv_timeout: float = 5.0) -> None:
         self.uri = uri
@@ -56,6 +58,10 @@ class ControlSession:
     async def __aenter__(self) -> "ControlSession":
         import websockets
         self.ws = await websockets.connect(self.uri, open_timeout=5, close_timeout=2)
+        # 首消息必须声明 console 角色：ControlWS 按首消息分流（hello=client /
+        # role=console），裸 cmd 首消息会被忽略并关闭（命令全丢、连接 1000 断开）
+        await self.ws.send(json.dumps({"t": "role", "role": "console",
+                                       "session": "runner"}))
         return self
 
     async def __aexit__(self, *exc) -> None:
@@ -125,3 +131,57 @@ class ControlSession:
         except Exception as e:
             print(f"[ctrl] WARN END_RUN: {e}", file=sys.stderr)
 
+
+
+# ---- 一次性命令助手（方案 A：会话存活修复）----
+# 背景：常驻 ControlSession 在场景 90s+12s 空闲窗口被 websockets keepalive 判死
+# （1011 ping timeout），BEGIN/END_RUN 全丢、轮转失效。改为每条命令新开连接
+# （console 握手 → 发送 → 收响应 → 关闭），连接存活期毫秒级，天然不会死；
+# 连接开销毫秒级可忽略，协议语义不变（{"cmd","req_id","payload"}→{"resp",...}）。
+
+async def send_cmd(uri: str, cmd: str, payload: dict[str, Any], *,
+                   recv_timeout: float = 5.0) -> dict[str, Any] | None:
+    """新开一条控制连接发单条命令；返回匹配 req_id 的响应，超时/断连返回 None。"""
+    import websockets
+    req_id = uuid.uuid4().hex[:8]
+    async with websockets.connect(uri, open_timeout=5, close_timeout=2) as ws:
+        # 首消息必须声明 console 角色（ControlWS 按首消息分流，裸 cmd 连接会被关闭）
+        await ws.send(json.dumps({"t": "role", "role": "console", "session": "runner"}))
+        await ws.send(json.dumps({"cmd": cmd, "req_id": req_id, "payload": payload}))
+        deadline = time.monotonic() + recv_timeout
+        while True:
+            remain = deadline - time.monotonic()
+            if remain <= 0:
+                return None  # 超时（含 console 首推 snapshot 等无关消息被跳过）
+            try:
+                raw = await asyncio.wait_for(ws.recv(), remain)
+            except Exception:
+                return None
+            try:
+                msg = json.loads(raw)
+            except (TypeError, json.JSONDecodeError):
+                continue
+            if isinstance(msg, dict) and msg.get("req_id") == req_id \
+                    and ("resp" in msg or msg.get("cmd") == "ACK"):
+                return msg
+
+
+async def begin_run_cmd(uri: str, run_id: str, label: str) -> None:
+    """落盘轮转标记（一次性连接）；server 不支持时 WARN 降级——cells_index.csv 兜底 join。"""
+    try:
+        resp = await send_cmd(uri, "BEGIN_RUN", {"run_id": run_id, "label": label},
+                              recv_timeout=2.0)
+    except Exception as e:
+        print(f"[ctrl] WARN BEGIN_RUN 不被接受（{type(e).__name__}: {e}）；"
+              f"降级 cells_index.csv 兜底 join", file=sys.stderr)
+        return
+    if resp is None:
+        print(f"[ctrl] note: BEGIN_RUN 无响应（sink 轮转能力以 server 实现为准）")
+
+
+async def end_run_cmd(uri: str, run_id: str) -> None:
+    """落盘收口标记（一次性连接）；失败 WARN 不抛——收口失败不阻断 runner 主流程。"""
+    try:
+        await send_cmd(uri, "END_RUN", {"run_id": run_id}, recv_timeout=2.0)
+    except Exception as e:
+        print(f"[ctrl] WARN END_RUN: {e}", file=sys.stderr)

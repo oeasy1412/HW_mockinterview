@@ -7,6 +7,7 @@ import argparse
 import sys
 import threading
 import time
+from pathlib import Path
 from typing import Any
 
 import cv2
@@ -31,9 +32,21 @@ class CameraWorker(threading.Thread):
         super().__init__(name="camera-worker", daemon=True)
         cfg = cfg or {}
         device = cfg.get("device", "null")
-        self._device: int | str = "null" if device == "null" else int(device)
+        # 文件源模式：字符串路径 = .mp4/.avi 视频循环 或 .jpg/.png 静图循环器（"null" 语义保留）
+        self._video_path: Path | None = None
+        if isinstance(device, str) and device not in ("null", ""):
+            self._device = "null"  # 文件源不走 CAP_DSHOW 分支
+            dev_path = resolve_repo_path(device)
+            if dev_path.suffix.lower() in (".jpg", ".jpeg", ".png"):
+                self._loop_image_path = dev_path  # 静图循环：泛化的 person.jpg 路径
+            elif dev_path.suffix.lower() in (".mp4", ".avi", ".mov", ".mkv"):
+                self._video_path = dev_path       # 视频循环：EOF 回卷
+            else:
+                raise ValueError(f"camera.device 文件源不支持的后缀: {device}")
+        else:
+            self._device: int | str = "null" if device == "null" else int(device)
+            self._loop_image_path = resolve_repo_path(cfg.get("loop_image") or DEFAULT_LOOP_IMAGE)
         self._quality = int(cfg.get("jpeg_quality", 70))
-        self._loop_image_path = resolve_repo_path(cfg.get("loop_image") or DEFAULT_LOOP_IMAGE)
         self._clock = clock or MonoClock()
         self._lock = threading.Lock()
         self._halt = threading.Event()
@@ -91,8 +104,9 @@ class CameraWorker(threading.Thread):
         next_t = self._clock.now_ms()
         while not self._halt.is_set():
             w, h, fps = self._snapshot()
-            if cap is None and self._device != "null":
-                cap = self._open_device(w, h, fps)
+            if cap is None and (self._video_path is not None or self._device != "null"):
+                cap = self._open_video() if self._video_path is not None \
+                    else self._open_device(w, h, fps)
                 if cap is None:
                     if self._halt.wait(REOPEN_SECS):
                         break
@@ -158,7 +172,32 @@ class CameraWorker(threading.Thread):
             log.warning("open device %s failed: %s", self._device, exc)
             return None
 
+    def _open_video(self) -> cv2.VideoCapture | None:
+        """视频文件源：普通文件后端打开（EOF 由 _grab 回卷）；失败 1s 后由 run 循环重开。"""
+        try:
+            cap = cv2.VideoCapture(str(self._video_path))
+            if not cap.isOpened():
+                cap.release()
+                raise RuntimeError(f"cannot open video file {self._video_path}")
+            log.info("video file source: %s（循环播放，EOF 回卷）", self._video_path)
+            return cap
+        except Exception as exc:
+            self._errors += 1
+            log.warning("open video %s failed: %s", self._video_path, exc)
+            return None
+
     def _grab(self, cap: cv2.VideoCapture | None, w: int, h: int, fps: int) -> np.ndarray:
+        if self._video_path is not None:
+            assert cap is not None
+            ok, bgr = cap.read()
+            if not ok or bgr is None:  # EOF → 回卷重读（视频循环播放）
+                cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
+                ok, bgr = cap.read()
+            if not ok or bgr is None:
+                raise RuntimeError(f"video read failed at EOF rewind: {self._video_path}")
+            if bgr.shape[1] != w or bgr.shape[0] != h:  # soft-resize 到配置分辨率
+                bgr = cv2.resize(bgr, (w, h), interpolation=cv2.INTER_AREA)
+            return bgr
         if self._device == "null":
             return self._null_frame(w, h)
         assert cap is not None

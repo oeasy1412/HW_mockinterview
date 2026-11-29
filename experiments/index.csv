@@ -15,3 +15,18 @@ run_id,date_utc,kind,scene,params_ver,git_rev,one_line_conclusion
 20261011T1117Z_profile_fe3bcdfa,2026-10-11T11:17:17Z,profile,laya,,fe3bcdfa,"laya: 4 keys, side=client"
 20261011T1118Z_profile_fe3bcdfa,2026-10-11T11:18:05Z,profile,asr,,fe3bcdfa,"asr: 6 keys, side=client"
 20261011T1118Z_profile_fe3bcdfa,2026-10-11T11:18:59Z,profile,to_costmodel,params_test.toml,fe3bcdfa,回填 82 键 → params_test.toml；翻转 1
+sess,2026-11-29T05:57:05Z,matrix_cell,summary,,fcab4758,1 cells → summary.csv
+sess,2026-11-29T05:57:05Z,matrix_cell,summary,,fcab4758,1 cells → summary.csv
+20261129T0620Z_baseline_fcab4758,2026-11-29T06:20:45Z,baseline,vid_a_fast,,fcab4758,0 events → summary.csv；遥测子目录 experiments/results/<run_id>_<场景名>/telemetry.jsonl
+20261129T0621Z_baseline_fcab4758,2026-11-29T06:22:07Z,baseline,vid_a_fast,,fcab4758,112 events → summary.csv；遥测子目录 experiments/results/<run_id>_<场景名>/telemetry.jsonl
+20261129T0623Z_baseline_fcab4758,2026-11-29T06:23:52Z,baseline,cam_fast,,fcab4758,73 events → summary.csv；遥测子目录 experiments/results/<run_id>_<场景名>/telemetry.jsonl
+20261129T0625Z_baseline_fcab4758,2026-11-29T06:26:00Z,baseline,cam_fast,,fcab4758,0 events → summary.csv；遥测子目录 experiments/results/<run_id>_<场景名>/telemetry.jsonl
+20261129T0626Z_baseline_fcab4758,2026-11-29T06:27:45Z,baseline,cam_fast,,fcab4758,2212 events → summary.csv；遥测子目录 experiments/results/<run_id>_<场景名>/telemetry.jsonl
+20261129T0629Z_baseline_fcab4758,2026-11-29T06:30:10Z,baseline,cam_fast,,fcab4758,2143 events → summary.csv；遥测子目录 experiments/results/<run_id>_<场景名>/telemetry.jsonl
+20261129T0630Z_baseline_fcab4758,2026-11-29T06:31:16Z,baseline,cam_fast,,fcab4758,2053 events → summary.csv；遥测子目录 experiments/results/<run_id>_<场景名>/telemetry.jsonl
+20261129T0632Z_baseline_fcab4758,2026-11-29T06:33:44Z,baseline,cam_fast,,fcab4758,572 events → summary.csv；index 主键=主 run_id，遥测在子目录 experiments/results/<run_id>_<场景名>/telemetry.jsonl（每场景 BEGIN_RUN 轮转，预热 12s 不计窗）
+20261129T0634Z_baseline_fcab4758,2026-11-29T06:54:55Z,baseline,"vid_a_slow,vid_a_normal,vid_a_fast,vid_b_slow,vid_b_normal,vid_b_fast,cam_slow,cam_normal,cam_fast,ctrl_cam_slow_c1",,fcab4758,99903 events → summary.csv；index 主键=主 run_id，遥测在子目录 experiments/results/<run_id>_<场景名>/telemetry.jsonl（每场景 BEGIN_RUN 轮转，预热 12s 不计窗）
+20261129T0656Z_baseline_fcab4758,2026-11-29T06:58:28Z,baseline,"vid_a_normal,vid_a_fast",,fcab4758,4077 events → summary.csv；index 主键=主 run_id，遥测在子目录 experiments/results/<run_id>_<场景名>/telemetry.jsonl（每场景 BEGIN_RUN 轮转，预热 12s 不计窗）
+20261129T0658Z_baseline_fcab4758,2026-11-29T07:19:27Z,baseline,"vid_a_slow,vid_a_normal,vid_a_fast,vid_b_slow,vid_b_normal,vid_b_fast,cam_slow,cam_normal,cam_fast,ctrl_cam_slow_c1",,fcab4758,89399 events → summary.csv；index 主键=主 run_id，遥测在子目录 experiments/results/<run_id>_<场景名>/telemetry.jsonl（每场景 BEGIN_RUN 轮转，预热 12s 不计窗）
+20261129T0719Z_matrix_fcab4758,2026-11-29T07:31:08Z,matrix_cell,summary,,fcab4758,7 cells → summary.csv
+20261129T0719Z_matrix_fcab4758,2026-11-29T07:32:09Z,matrix_cell,summary,,fcab4758,7 cells → summary.csv

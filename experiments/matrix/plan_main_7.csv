@@ -1,0 +1,8 @@
+cell_id,tier,bw_profile,client_device,scene,duration_s,repeats
+M1-L3-open-weak,manual_L3,net_open,weak,vid_a_normal,90,1
+M2-L0-open-weak,manual_L0,net_open,weak,vid_a_normal,90,1
+M3-opt-open-weak,static_opt,net_open,weak,vid_a_normal,90,1
+M4-opt-5m-weak,static_opt,net_5m,weak,vid_a_normal,90,1
+M5-opt-1m-weak,static_opt,net_1m,weak,vid_a_normal,90,1
+M6-opt-open-strong,static_opt,net_open,strong,vid_a_normal,90,1
+M7-opt-open-weak-b,static_opt,net_open,weak,vid_b_fast,90,1

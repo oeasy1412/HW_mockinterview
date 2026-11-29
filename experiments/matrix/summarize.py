@@ -15,20 +15,36 @@ if str(REPO_ROOT) not in sys.path:
 
 from experiments.profiles.profile_common import append_index, stats  # noqa: E402
 
-# kind 候选（schema 冻结，扩展走 fault.*；此处从宽匹配，缺失列留空）
+# kind 候选（schema 冻结，扩展走 fault.*；缺失 kind 的列留空不报错）
+# 列 → [(线上 kind, 数值键)]；数值键=多键 dict 事件里的取数键，None=裸数值或 fault.* 信封。
+# 真实线上 kind 名（与 server/client 发射点逐一核对）：
+# - net.rtt_ms 单事件双源：{"rtt_ctrl_ms","rtt_data_ms"}（控制面 :9300 / 数据面 :9000 往返），
+#   按键拆 rtt_ctl/rtt_data 两列；
+# - pose.fps→fps、pose.infer_ms/score.infer_ms→infer_ms、asr.rtf→rtf_last（hook 多键 dict）；
+# - fault.* 是打点信封 {"v": 数值, "scene": 场景}（client profiler），统一解包 v；
+# - uplink（shaper.uplink_bps / host.net_bps）为裸数值 bps。
 KIND_CANDIDATES = {
-    "rtt_ctl": ["net.rtt_ms"],
-    "rtt_data": ["net.data_rtt_ms", "fault.net_data_rtt_ms"],
-    "pose_fps": ["pose.fps"],
-    "pose_infer": ["pose.infer_ms"],
-    "asr_rtf": ["asr.rtf"],
-    "score_ms": ["score.infer_ms"],
-    "uplink": ["shaper.uplink_bps", "host.net_bps"],
+    "rtt_ctl": [("net.rtt_ms", "rtt_ctrl_ms")],
+    "rtt_data": [("net.rtt_ms", "rtt_data_ms")],
+    "pose_fps": [("pose.fps", "fps")],
+    "pose_infer": [("pose.infer_ms", "infer_ms")],
+    "asr_rtf": [("asr.rtf", "rtf_last")],
+    "score_ms": [("score.infer_ms", "infer_ms")],
+    "uplink": [("shaper.uplink_bps", None), ("host.net_bps", None)],
+    # 端到端遥测（fault.* 别名，与 run_baseline.py SEGMENTS 同源；信封解包取 v）
+    "pose_e2e": [("fault.pose_e2e_ms", None)],
+    "asr_first_partial": [("fault.asr_first_partial_ms", None)],
+    "score_e2e": [("fault.score_e2e_ms", None)],
+    # 能耗代理输入：CPU 利用率（host.cpu_pct 裸数值），缺失时 cpu_power_w_est 留空
+    "cpu_pct": [("host.cpu_pct", None)],
 }
 COLUMNS = ["cell_id", "tier_label", "bw_target_mbps", "device", "uplink_mbps_mean",
            "rtt_ctl_p50_ms", "rtt_data_p50_ms", "pose_fps_p50", "pose_infer_p50_ms",
            "asr_rtf_p50", "score_ms_p50", "applied_ms_p50", "n_placement_changed",
-           "n_epoch_reject", "subtitle_rollback_chars", "glitch_window_s", "observed_tier"]
+           "n_epoch_reject", "subtitle_rollback_chars", "glitch_window_s", "observed_tier",
+           "pose_e2e_p50_ms", "pose_e2e_p90_ms",
+           "asr_first_partial_p50_ms", "asr_first_partial_p90_ms",
+           "score_e2e_p50_ms", "score_e2e_p90_ms", "cpu_power_w_est"]
 
 
 def parse_args() -> argparse.Namespace:
@@ -37,6 +53,8 @@ def parse_args() -> argparse.Namespace:
     ap.add_argument("--out", default=None, help="缺省 <session>/summary.csv")
     ap.add_argument("--params", default=None,
                     help="成本参数文件；提供则附 mincut 预测档位与 match 列")
+    ap.add_argument("--tdp-w", type=float, default=45.0,
+                    help="CPU 热设计功率上界（W），用于能耗代理估算（默认 45）")
     return ap.parse_args()
 
 
@@ -102,9 +120,23 @@ def main() -> None:
                 for ev in load_events(tel):
                     kind = ev.get("kind", "")
                     value = ev.get("value")
+                    # 数值提取：多键 dict 按候选键取；fault.* 信封 {"v","scene"} 解包 v；
+                    # 裸数值直通；其余（str/None/不匹配键）丢弃
                     for col, cands in KIND_CANDIDATES.items():
-                        if kind in cands and isinstance(value, (int, float)):
-                            vals.setdefault(col, []).append(float(value))
+                        for cand_kind, num_key in cands:
+                            if kind != cand_kind:
+                                continue
+                            if isinstance(value, dict):
+                                if kind.startswith("fault.") and "v" in value:
+                                    num = value.get("v")
+                                elif num_key is not None:
+                                    num = value.get(num_key)
+                                else:
+                                    num = None
+                            else:
+                                num = value
+                            if isinstance(num, (int, float)):
+                                vals.setdefault(col, []).append(float(num))
                     if kind == "placement.changed":
                         n_changed += 1
                         if isinstance(value, dict):
@@ -123,6 +155,13 @@ def main() -> None:
             def p50(col: str) -> str:
                 return f"{stats(vals[col])['p50']:g}" if vals.get(col) else ""
 
+            def p90(col: str) -> str:
+                return f"{stats(vals[col])['p90']:g}" if vals.get(col) else ""
+
+            # 能耗代理口径：CPU 利用率均值 × TDP 上界（利用率×热设计功率的估算，
+            # 非实测功耗）；host.cpu_pct 缺失时留空不报错。
+            cpu_power_est = (f"{stats(vals['cpu_pct'])['mean'] / 100.0 * args.tdp_w:.2f}"
+                             if vals.get("cpu_pct") else "")
             row = {
                 "cell_id": cell["cell_id"], "tier_label": cell.get("tier", ""),
                 "bw_target_mbps": cell.get("bw_target_mbps", ""),
@@ -137,6 +176,11 @@ def main() -> None:
                 "n_placement_changed": n_changed, "n_epoch_reject": n_reject,
                 "subtitle_rollback_chars": n_rollback, "glitch_window_s": n_glitch,
                 "observed_tier": observed,
+                "pose_e2e_p50_ms": p50("pose_e2e"), "pose_e2e_p90_ms": p90("pose_e2e"),
+                "asr_first_partial_p50_ms": p50("asr_first_partial"),
+                "asr_first_partial_p90_ms": p90("asr_first_partial"),
+                "score_e2e_p50_ms": p50("score_e2e"), "score_e2e_p90_ms": p90("score_e2e"),
+                "cpu_power_w_est": cpu_power_est,
             }
             if solver is not None:
                 try:
