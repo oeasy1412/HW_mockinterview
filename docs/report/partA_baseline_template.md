@@ -34,11 +34,19 @@
 
 `summary.csv`（run_baseline 自动产出）渲染为三线表：
 
-| branch | segment | scene | unit | n | p50_ms | p90_ms | p99_ms | budget_300_pass |
-|---|---|---|---|---|---|---|---|---|
-| pose | full | cam_slow | frame | | | | | ✓/✗ |
-| asr | first_partial | cam_slow | sentence | | | | | ✓/✗ |
-| score | e2e | cam_slow | sentence | | | | | ✓/✗ |
+| branch | segment | scene | unit | n | mean_ms | jitter_ms | p50_ms | p90_ms | p99_ms | budget_300_pass | pose_fps_mean | asr_rtf_mean |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| pose | full | cam_slow | frame | | | | | | | ✓/✗ | | — |
+| asr | first_partial | cam_slow | sentence | | | | | | | ✓/✗ | — | |
+| score | e2e | cam_slow | sentence | | | | | | | ✓/✗ | — | — |
+
+- **mean_ms**：同段延迟样本均值（与 P50/P90/P99 并列汇报，满足任务书"均值与 P50/P90/P99"要求）；
+- **jitter_ms**：同段延迟的样本标准差，作为系统抖动（Jitter）度量口径
+  （非网络 RFC3550 意义的到达间隔抖动）；jitter 越大说明该支路时延稳定性越差；
+- **pose_fps_mean / asr_rtf_mean**：吞吐量列，取遥测 kind `pose.fps` / `asr.rtf`
+  的样本均值，仅填在对应支路行（"—" 表示不适用）；遥测缺失时留空。
+- **吞吐量验收线建议**：姿态 fps≥15、ASR RTF≤0.5、评分句耗时≤500ms
+  （三支路吞吐量/延迟须满足实时交互要求；如与其他 docs 已定指标冲突，以 docs 为准）。
 
 （9 场景 × 3 支路端到端行全列；附分段堆叠条形图：summarize/绘图函数复用，
 matplotlib 出图，每支路一段，横轴 ms，标注 300ms 预算线。）
