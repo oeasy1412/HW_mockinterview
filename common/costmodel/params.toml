@@ -1,51 +1,51 @@
-# 成本模型种子参数（入库；变更走 PR + source_run_id 溯源）
+# 成本模型参数（8845HS 实测回填已转正；变更走 PR + source_run_id 溯源）
 
 [meta]
 schema_ver = 1
-source_run_id = "smoke-20261011-seed"      # experiments/index.csv 可追溯；占位值待 profiling 回填
-updated = "2026-10-11"
-notes = "种子参数：pose c1/laya/asr-rtf 为 8845HS 实测；强PC 侧与采集/编码耗时为占位，待 profiling"
+source_run_id = "20261011T1915Z_profile_8845"   # experiments/results/20261011T1915Z_profile_8845/params_test.toml；p50 口径
+updated = "2026-11-29"
+notes = "强PC 档实测已转正（client=8845HS / server=对照机，两侧均 profiling）；弱PC 侧待真机回填"
 
 [pose]   # 单元 frame：一条支路恰好一个 movable 节点（模型校验强制）
 unit = "frame"
 [pose.nodes.capture]                       # 采集+JPEG 编码（摄像头在弱PC，强制本地）
-L_ms = 8.0                                 # 占位，待 profiling（JPEG 编码耗时实测缺失）
-R_ms = 0.0
+L_ms = 1.033                               # 实测 n=200 p50=1.0327（run=20261011T1116Z|client）
+R_ms = 1.203                               # 实测对照 n=50 p50=1.2034（run=20261011T1110Z|server）
 forced_local = true
 [pose.nodes.infer]                         # 姿态推理（+关键点封装并入）
-L_ms = 23.8                                # c1 @8845HS 实测（smoke/pose）
-R_ms = 15.0                                # 强PC 占位，待 profiling
+L_ms = 24.46                               # c1 实测 n=60 p50=24.4623（run=20261011T1114Z|client）
+R_ms = 24.23                               # 实测 n=60 p50=24.2251（run=20261011T1114Z|server）
 movable = true
 [pose.nodes.render]                        # 渲染/记录固定客户端
 L_ms = 0.0
 forced_local = true
 [pose.edges.capture-infer]                 # 键格式 "u-v"
-bytes = 46694                              # 640×480 q70 JPEG ≈45.6KB 实测锚点
+bytes = 71640                              # 640×480 q70 JPEG 实测 n=200 p50=71639（run=20261011T1116Z|client）
 [pose.edges.infer-render]
 bytes = 528                                # 33×4×float32 关键点
 
 [asr]
 unit = "audio_second"
 [asr.nodes.capture]                        # 麦克风+Opus 编码，强制本地
-L_ms = 5.0                                 # 占位，待 profiling
+L_ms = 0.1787                              # 实测 n=500 p50=0.1787（run=20261011T1116Z|client）
 forced_local = true
 [asr.nodes.decode]
-L_ms = 40.0                                # L_ms 为 zipformer（client 主档之一）实测（smoke/asr，RTF 0.040）
-R_ms = 50.0                                # paraformer 强PC RTF≈0.05 实测（smoke/asr 口径）——server 档必为 paraformer
+L_ms = 36.5                                # zipformer RTF×1000 实测 n=3 p50=0.0365（run=20261011T1118Z|client）
+R_ms = 93.0                                # paraformer RTF×1000 实测 n=5 p50=0.093（run=20261011T1115Z|server）——server 档必为 paraformer
 movable = true
 [asr.nodes.caption]
 L_ms = 0.0
 forced_local = true
 [asr.edges.capture-decode]
-bytes = 3000                               # Opus 24kbps → 3000 B/s（audio_second 单元）
+bytes = 2705                               # Opus 实测 21638.4bps → 2705 B/s（run=20261011T1116Z|client）
 [asr.edges.decode-caption]
-bytes = 500                                # partial 文本，估 2–8kbps，待 profiling
+bytes = 0.8579                             # partial 增量文本实测 n=5 p50=6.8635（run=20261011T1115Z|server）
 
 [score]
 unit = "sentence"
 [score.nodes.forward]
-L_ms = 385.0                                 # laya 单题本机实测（follow_up 联调；smoke 旧值 167.9 偏乐观）
-R_ms = 150.0                               # 同款强PC 占位，待 profiling（两端常驻，切换零加载）
+L_ms = 228.8                               # laya 单题本机实测 n=5 p50=228.8123（run=20261011T1117Z|client）
+R_ms = 219.4                               # 实测 n=5 p50=219.3853（run=20261011T1116Z|server；两端常驻，切换零加载）
 movable = true
 [score.nodes.panel]
 L_ms = 0.0
