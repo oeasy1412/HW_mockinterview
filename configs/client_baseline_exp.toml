@@ -1,3 +1,4 @@
+# 本机实验副本：控制/遥测指向 19300/19301，与 server_exp.toml 配对；正式部署用 configs/client_baseline.toml
 # client_baseline.toml —— 基线默认 client 配置：L3 全本地形态 + null 采集源。
 # 初始 placement=L3（pose client c0@30fps 640x480 / asr client zipformer / score client laya），
 # 替代 client_weak.toml 的 L1 初值（弱 PC 部署档）；场景源经 MOCKINTERV_SCENE 注入覆盖。
