@@ -1,0 +1,16 @@
+cell_id,tier,bw_profile,client_device,scene,duration_s,repeats
+L3-inf-weak,manual_L3,net_open,weak,vid_a_slow,180,1
+L0-inf-weak,manual_L0,net_open,weak,vid_a_normal,180,1
+OPT-inf-weak,static_opt,net_open,weak,vid_a_fast,180,1
+L3-20-weak,manual_L3,net_20m,weak,vid_b_slow,180,1
+L0-20-weak,manual_L0,net_20m,weak,vid_b_normal,180,1
+OPT-20-weak,static_opt,net_20m,weak,vid_b_fast,180,1
+L3-5-weak,manual_L3,net_5m,weak,cam_slow,180,1
+L0-5-weak,manual_L0,net_5m,weak,cam_normal,180,1
+OPT-5-weak,static_opt,net_5m,weak,vid_a_fast,180,3
+L3-1-weak,manual_L3,net_1m,weak,vid_a_slow,180,1
+L0-1-weak,manual_L0,net_1m,weak,vid_a_normal,180,1
+OPT-1-weak,static_opt,net_1m,weak,vid_a_fast,180,1
+manual-lag200-weak,manual_L3,net_lag200,weak,vid_a_normal,180,1
+manual-lag200-weak,manual_L0,net_lag200,weak,vid_a_normal,180,1
+static-lag200-weak,static_opt,net_lag200,weak,vid_a_normal,180,1

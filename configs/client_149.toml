@@ -1,0 +1,69 @@
+# client_baseline.toml —— 基线默认 client 配置：L3 全本地形态 + null 采集源。
+# 初始 placement=L3（pose client c0@30fps 640x480 / asr client zipformer / score client laya），
+# 替代 client_weak.toml 的 L1 初值（弱 PC 部署档）；场景源经 MOCKINTERV_SCENE 注入覆盖。
+# 用法：python -m client --config configs/client_baseline.toml
+
+[client]
+session_label = "baseline-l3"
+
+[camera]
+device =  0                 # 真实摄像头（CAP_DSHOW）
+width = 640
+height = 480
+fps = 30
+jpeg_quality = 70
+
+[mic]
+device = 1  # 真麦克风（枚举索引 1）；真设备模式不读 wav
+
+[link]
+url = "ws://192.168.199.149:9000/ws"
+audio_codec = "opus-24k"
+uplink_bucket_mbps = 0.0 # 0 = 不整形（INJECT_WEAK_NET 由执行器 set_profile 动态档）
+
+[ui]
+host = "127.0.0.1"
+port = 8800
+
+# 初始 placement（L3 全本地：pose c0 30fps 640x480 / asr zipformer client 档 / score laya）
+# 部署初值，非协议真相：档位目录单点 = common/schema/placement.py（POSE_TIER/ASR_TIER/SCORE_TIER）
+[placement]
+epoch = 1
+tier = "L3"
+reason = "EV_MANUAL"
+origin_ts_ms = 0.0
+
+[placement.assignments.pose]
+side = "client"
+tier = "c0"
+[placement.assignments.pose.params]
+fps = 30
+preset = "640x480"
+
+[placement.assignments.asr]
+side = "client"
+tier = "zipformer-zh-14M-int8"
+
+[placement.assignments.score]
+side = "client"
+tier = "laya-322M"
+
+# 控制面 client 半区：决策器驻 client 进程，DecisionConfig 键名直映射。
+[control]
+control_url = "ws://192.168.199.149:9300"
+telemetry_url = "ws://192.168.199.149:9301"
+tick_ms = 100
+eval_period_s = 5.0
+ack_timeout_ms = 2000.0
+cooldown_s = 10.0
+failback_cooldown_s = 30.0
+heartbeat_timeout_s = 3.0
+probe_max_burst_bytes = 1048576
+
+[control.thresholds]
+bw_l0_down = 6.5
+bw_l0_up = 8.0
+bw_l1_down = 1.2
+bw_l1_up = 4.0
+bw_l2_down = 0.15
+bw_l2_up = 0.5

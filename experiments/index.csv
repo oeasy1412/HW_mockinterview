@@ -30,3 +30,5 @@ sess,2026-11-29T05:57:05Z,matrix_cell,summary,,fcab4758,1 cells → summary.csv
 20261129T0658Z_baseline_fcab4758,2026-11-29T07:19:27Z,baseline,"vid_a_slow,vid_a_normal,vid_a_fast,vid_b_slow,vid_b_normal,vid_b_fast,cam_slow,cam_normal,cam_fast,ctrl_cam_slow_c1",,fcab4758,89399 events → summary.csv；index 主键=主 run_id，遥测在子目录 experiments/results/<run_id>_<场景名>/telemetry.jsonl（每场景 BEGIN_RUN 轮转，预热 12s 不计窗）
 20261129T0719Z_matrix_fcab4758,2026-11-29T07:31:08Z,matrix_cell,summary,,fcab4758,7 cells → summary.csv
 20261129T0719Z_matrix_fcab4758,2026-11-29T07:32:09Z,matrix_cell,summary,,fcab4758,7 cells → summary.csv
+20261215T1017Z_matrix_2b54f4c1,2026-12-15T11:10:39Z,matrix_cell,summary,,2b54f4c1,17 cells → summary.csv
+20261215T1110Z_matrix_2b54f4c1,2026-12-15T11:57:17Z,matrix_cell,summary,,2b54f4c1,15 cells → summary.csv
