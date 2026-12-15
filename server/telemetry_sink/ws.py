@@ -34,8 +34,12 @@ def telemetry_handler(hub: TelemetryHub):
                         continue
                     try:
                         ev = TelemetryEvent.model_validate_json(line)
-                    except Exception:
+                    except Exception as e:
+                        log.warning("telemetry rx parse FAIL kind? line=%s err=%s",
+                                    line[:120], e)  # R2 观测
                         continue  # 非法行丢弃（不中断通道）
+                    if ev.kind == "placement.changed":  # R2 观测
+                        log.info("server rx placement.changed seq=%s side=%s", ev.seq, ev.side)
                     await hub.publish(ev, exclude=q)
         except websockets.exceptions.ConnectionClosed:
             pass

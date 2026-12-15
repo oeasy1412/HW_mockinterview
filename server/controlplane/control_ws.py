@@ -318,6 +318,7 @@ class ControlWS:
             "miss_streak": self._tracker.miss_streak,
             "bw": probe,
             "signals": self._hub.latest if self._hub is not None else {},
+            "force": st.get("force") or {},  # R5：FORCE 钉住态透传（控制台倒计时/保持提示）
         }
         return snap
 

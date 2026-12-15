@@ -32,6 +32,7 @@ class ForceTierMsg(BaseModel):
     cmd: Literal["FORCE_TIER"]
     tier: GlobalTier
     ttl_s: float = 30.0  # 到期回落自主决策；旁路迟滞/冷却由决策器实现
+    release: bool = False  # R5：true=解除 FORCE（清钉住立即回自动）；tier 仅作 schema 兼容占位
 
 
 class InjectWeakNetMsg(BaseModel):

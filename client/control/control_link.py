@@ -70,6 +70,7 @@ class ControlLink:
                     await self._send(ws, self._hello())
                     self._hub.on_control_ws(True)
                     log.info("control link up: %s", self._url)
+                    log.warning("TEMP-DEBUG control ws CONNECTED")
                     workers = (asyncio.create_task(self._ping_loop(ws, stop)),
                                asyncio.create_task(self._state_loop(ws, stop)),
                                asyncio.create_task(self._rx_loop(ws, stop)))
@@ -148,7 +149,8 @@ class ControlLink:
         async for raw in ws:
             try:
                 msg = json.loads(raw)
-            except Exception:  # noqa: BLE001
+            except Exception as _e:
+                log.warning("TEMP-DEBUG control ws DROPPED: %r", _e)  # noqa: BLE001
                 continue
             t = msg.get("t")
             if t == "pong":

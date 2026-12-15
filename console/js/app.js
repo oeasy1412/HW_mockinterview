@@ -32,6 +32,18 @@ function onSnapshot(s) {
   $("epoch").textContent = "epoch=" + s.epoch;
   $("state").textContent = "state=" + s.state;
   $("state").className = "badge st-" + s.state;
+  // R5：FORCE 钉住态徽章（ttl 倒计时 / 保持到下一条命令）
+  const f = s.force || {};
+  const fEl = $("force");
+  if (f.active) {
+    fEl.className = "badge f-on";
+    fEl.textContent = (f.until_ms != null)
+      ? "FORCE 剩余 " + Math.max(0, Math.round((f.until_ms - s.ts_ms) / 1000)) + "s"
+      : "FORCE 保持中（0 解除）";
+  } else {
+    fEl.className = "badge f-off";
+    fEl.textContent = "";
+  }
   $("conn").textContent = (s.client_connected ? "◉9300 " : "○9300 ") +
     (telUp ? "◉9301 " : "○9301 ") + (httpUp ? "◉10300" : "○10300");
   updateSwimlane(swimNodes, s.assignments || {}, thresholds);
@@ -122,12 +134,14 @@ async function boot() {
 
   // 命令面板热键（避开 F1-F12）
   const force = (tier) => ctrl.request("FORCE_TIER", { tier, ttl_s: 0 });
+  const releaseForce = () => ctrl.request("FORCE_TIER", { tier: "L3", ttl_s: 0, release: true });
   const inject = (rate, ttl) => ctrl.request("INJECT_WEAK_NET",
     { rate_mbps: rate, latency_ms: 0, loss_pct: 0, jitter_ms: 0, target: "media", ttl_s: ttl });
   const keymap = {
     "1": () => force("L0"), "2": () => force("L1"), "3": () => force("L2"), "4": () => force("L3"),
     "w": () => inject(2.1, 30), "W": () => inject(0.05, 30), "x": () => inject(0, 0), "X": () => inject(0, 0),
     "q": () => ctrl.request("NEXT_QUESTION", {}),  // 题库轮换：与 [Q] 按钮同路
+    "0": () => releaseForce(),  // R5：解除 FORCE，回到自动决策
   };
   document.addEventListener("keydown", (e) => {
     if (e.code === "Space") { e.preventDefault();
@@ -142,6 +156,7 @@ async function boot() {
     btn.addEventListener("click", () => {
       const [cmd, ...args] = btn.dataset.cmd.split(":");
       if (cmd === "FORCE_TIER") force(args[0]).then((r) => r.resp === "nack" && toast("nack: " + r.payload.err, "err"));
+      if (cmd === "FORCE_RELEASE") releaseForce().then(() => toast("FORCE 已解除，回到自动决策", "ok"));
       if (cmd === "INJECT") inject(parseFloat(args[0]), parseFloat(args[1] || 0))
         .then((r) => r.resp === "nack" && toast("nack: " + r.payload.err, "err"));
       if (cmd === "NEXT_QUESTION") ctrl.request("NEXT_QUESTION", {})

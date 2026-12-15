@@ -12,6 +12,8 @@ from pydantic import BaseModel
 
 from common.schema.placement import PlacementConfig, check_epoch_monotonic
 from common.telemetry import wire_kind
+from common.util.logging import get_logger
+log = get_logger("control.executor")  # R2 观测
 from common.util.clock import MonoClock
 from client.control.rule_shell import validate_only
 
@@ -280,6 +282,8 @@ class SafetyValve:
     def check(self) -> bool:
         """单步检查（测试与 watchdog 共用）；触发返回 True（同步执行 trip）。"""
         if self._should_trip():
+            log.warning("TEMP-DEBUG SAFETY VALVE TRIP (last_rx=%.0f now=%.0f)",
+                        self._last_rx_ms or -1, self._clock.now_ms())
             self._degraded = True
             self._exec.trip_safety_valve()
             self._trip_count += 1

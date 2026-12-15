@@ -15,9 +15,12 @@ import websockets
 from common.schema.telemetry import TelemetryEvent
 from common.telemetry import make_event
 from common.util.clock import MonoClock
+from common.util.logging import get_logger
 
 RING_CAP = 512
 OUTQ_CAP = 4096
+
+log = get_logger("telemetry.client")
 
 
 class TelemetryClient:
@@ -49,6 +52,9 @@ class TelemetryClient:
             self._seq += 1
         ev = make_event(self._side, kind, value, branch, seq=seq,
                         session_id=self._session, clock=self._clock)
+        if kind == "placement.changed":  # R2 观测：切换遥测曾因批量帧解析丢失，低频留痕
+            log.info("client emit placement.changed seq=%s ok=%s", seq,
+                     value.get("ok") if isinstance(value, dict) else "?")
         sink = self._local_sink
         if sink is not None:
             try:

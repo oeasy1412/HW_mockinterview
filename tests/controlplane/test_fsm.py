@@ -627,3 +627,56 @@ def test_ack_ok_clears_nack_backoff():
     env.clock.ms += 100
     env.fsm.step()  # 同解无 diff → STABLE，不被门拖住
     assert env.fsm.state == "STABLE"
+
+
+# ---- R5：FORCE 保持语义（ttl_s≤0=保持到下一条命令）与解除 ----
+
+def test_force_sticky_blocks_event_and_periodic():
+    env = _Env(solve=lambda s: _sol(pose="client"))
+    env.fsm.on_command("FORCE_TIER", {"tier": "L2", "ttl_s": 0})  # 保持语义
+    env.fsm.on_ack({"epoch": 1, "ok": True, "applied_ms": 60.0})
+    assert env.fsm.state == "COOLDOWN" and env.fsm._forced
+    env.rules.events.append("EV_BW_DOWN")  # 事件上升沿
+    env.clock.ms += 6000                   # 周期也到期
+    env.fsm.step()
+    env.fsm.step()
+    assert env.fsm.state == "COOLDOWN"     # 钉住：事件/周期都被挂起
+    assert len(env.patches) == 1           # 自动决策零 patch（仅 FORCE 那一条）
+
+
+def test_force_sticky_has_no_expiry():
+    env = _Env()
+    env.fsm.on_command("FORCE_TIER", {"tier": "L2", "ttl_s": 0})
+    env.fsm.on_ack({"epoch": 1, "ok": True, "applied_ms": 60.0})
+    env.clock.ms += 600_000                # 10 分钟：无 ttl → 永不到期
+    env.fsm.step()
+    assert env.fsm._forced and env.fsm.forced_until_ms is None
+
+
+def test_force_release_resumes_auto():
+    env = _Env()  # 默认解=全 server，与被钉住的 L2（pose 本地）产生真实 diff
+    env.fsm.on_command("FORCE_TIER", {"tier": "L2", "ttl_s": 0})
+    env.fsm.on_ack({"epoch": 1, "ok": True, "applied_ms": 60.0})
+    env.fsm.cooldowns.clear()              # 清冷却，专测解除
+    r = env.fsm.on_command("FORCE_TIER", {"tier": "L2", "ttl_s": 0, "release": True})
+    assert r["ok"] and r["detail"]["released"]
+    assert not env.fsm._forced and env.fsm.state == "EVALUATING"
+    env.fsm.step()
+    assert env.fsm.state == "SWITCHING"    # 自动决策恢复（解回 server 产生 diff）
+    assert env.patches[-1].reason == Reason.EV_PERIODIC
+
+
+def test_describe_exposes_force_state():
+    env = _Env()
+    env.fsm.on_command("FORCE_TIER", {"tier": "L2", "ttl_s": 0})
+    d = env.fsm.describe()
+    assert d["force"]["active"] and d["force"]["tier"] == "L2" and d["force"]["until_ms"] is None
+
+
+def test_failback_clears_force():
+    env = _Env()
+    env.fsm.on_command("FORCE_TIER", {"tier": "L2", "ttl_s": 0})
+    env.hub.dead = True
+    env.fsm.step()
+    assert env.fsm.state == "FAILBACK"
+    assert not env.fsm._forced             # 安全优先于手动固定

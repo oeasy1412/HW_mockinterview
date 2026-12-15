@@ -1,0 +1,44 @@
+# 本机实验副本：控制/遥测平移 19300/19301（本机 Hyper-V 保留段开机移动，恰挡 9300/9301）；正式部署用 configs/server.toml
+# server.toml —— server 生产档配置（数据面 + 控制面单文件；单机回环与局域网双机同构）
+# console 端口唯一属主 = server/console_api（外观模式；Gateway 不含任何 HTTP 接缝）。
+
+[server]
+host = "127.0.0.1"
+dataplane_port = 9000
+control_port = 19300
+telemetry_port = 19301
+console_port = 11300
+
+[dataplane]
+max_sessions = 1             # 警示：调大前必须完成三件事（pools 引擎按会话实例化 /
+                             # BWProber 按会话分桶 / applier 会话路由）——绝非改一个数，
+                             # 否则双 session worker 并发调用同一引擎实例=未定义行为
+
+[models]
+paraformer_dir = "models/asr_paraformer"
+zipformer_dir = "models/asr_zipformer14m"
+laya_dir = "models/laya_multilingual/laya"
+rubrics_dir = "configs/rubrics"
+
+[asr]
+paraformer_threads = 4
+zipformer_threads = 2
+
+[score]
+preload = true               # laya 冷加载 ~9s 在进程启动期消化
+
+[pose]
+warm_tiers = ["c0", "c1", "c2"]  # 部署配置，非协议真相（协议目录单点 = placement.py）；
+                                 # c0 预热——消弱网降 L3 首刀冷建（实测 c1 首次
+                                 # 1944ms / c2 247ms；冷建期四端口全停，:9000 ping_timeout=3 逼近红线）
+
+[sink]
+results_dir = "experiments/results"
+
+# ---------------------------------------------------------------- 控制面
+# 决策器驻 client 进程：决策参数唯一真相 = client_*.toml [control]；
+# server 侧只做 :19300/:19301 命令转发与状态汇总，不持任何决策参数。
+
+[probe]
+alpha = 0.3                  # BWProber EWMA
+period_s = 2.0

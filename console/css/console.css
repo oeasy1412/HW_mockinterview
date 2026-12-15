@@ -1,0 +1,4 @@
+
+/* R5：FORCE 钉住态徽章 */
+.badge.f-on { background: #b45309; color: #fff; }
+.badge.f-off { display: none; }

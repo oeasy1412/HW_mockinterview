@@ -102,6 +102,8 @@ class DecisionFSM:
         self.periodic_last_ms = 0.0
         self.snapshot_last_ms = 0.0  # 决策快照遥测上拍时间（STABLE 态独立计时，与周期评估同周期）
         self.forced_until_ms: float | None = None
+        self._forced = False  # R5：FORCE 钉住态（ttl_s≤0=保持到下一条命令）
+        self._forced_tier: str | None = None
         self.patch: dict | None = None  # {epoch, cfg, branches, retry, sent_ms}
         self.recovery_eval = False
         self.last_applied_ms: float | None = None
@@ -184,12 +186,16 @@ class DecisionFSM:
     def step(self) -> None:
         now_ms = self._now_ms()
         self.signals.maybe_emit_rtt(now_ms)  # 接口由 SignalView Protocol 保证
-        if self.forced_until_ms is not None and now_ms >= self.forced_until_ms:
+        if self._forced and self.forced_until_ms is not None and now_ms >= self.forced_until_ms:
+            self._forced = False
+            self._forced_tier = None
             self.forced_until_ms = None
             self.pending_eval = self.pending_eval or "EV_PERIODIC"  # FORCE ttl 到期 → 挂起一次周期评估
         self.rules.update(self._sample())
         dead = self.signals.heartbeat_dead
         if dead and self.state != "FAILBACK":
+            self._forced = False  # 安全优先：判死兜底覆盖手动固定（R5）
+            self._forced_tier = None
             self.nack_backoff_until_ms = None  # 判死清退避门，免拖住重连恢复评估
             self._enter("FAILBACK", "EV_SVR_DEAD")  # 任一态心跳判死 → 进 FAILBACK
         elif self.state == "FAILBACK":
@@ -197,8 +203,8 @@ class DecisionFSM:
                 self.recovery_eval = True
                 self._enter("EVALUATING", "EV_PERIODIC")  # FAILBACK 中重连成功 → 一次性恢复评估
         elif self.state in ("STABLE", "COOLDOWN"):
-            if self.forced_until_ms is not None and now_ms < self.forced_until_ms:
-                pass  # FORCE ttl 窗内档位钉住：事件/周期评估挂起（实验矩阵需固定档跑批）
+            if self._forced and (self.forced_until_ms is None or now_ms < self.forced_until_ms):
+                pass  # FORCE 钉住：ttl 窗内，或保持态（ttl_s≤0=保持到下一条命令，R5）
             else:
                 ev = self.rules.poll_rising_edges()
                 if ev:
@@ -210,8 +216,9 @@ class DecisionFSM:
                     self._enter("EVALUATING", "EV_PERIODIC")  # 周期评估到期 → 进 EVALUATING
         elif self.state == "EVALUATING":
             if (self.nack_backoff_until_ms is not None and now_ms < self.nack_backoff_until_ms) \
+                    or self._forced \
                     or (self.forced_until_ms is not None and now_ms < self.forced_until_ms):
-                pass  # NACK 退避窗 / FORCE 钉住窗：停留不重评估
+                pass  # NACK 退避窗 / FORCE 钉住窗（含保持态）：停留不重评估
             else:
                 self._evaluate()  # 评估：无差异回 STABLE / 被冷却压制 / 发 patch 进 SWITCHING
         elif self.state == "SWITCHING":
@@ -383,8 +390,23 @@ class DecisionFSM:
 
     def on_command(self, cmd: str, payload: dict) -> dict:
         if cmd == "FORCE_TIER":
+            if payload.get("release"):
+                # R5：解除 FORCE（保持语义的出口）→ 清钉住 + recovery_eval 一次性旁路。
+                # 必须旁路：周期核查是"现役档合法即保持"，解除要真回自动（内核最优）。
+                self._forced = False
+                self._forced_tier = None
+                self.forced_until_ms = None
+                self.pending_eval = self.pending_eval or "EV_PERIODIC"
+                self.recovery_eval = True
+                if self.state in ("STABLE", "COOLDOWN"):
+                    self._enter("EVALUATING", "EV_PERIODIC")
+                self.emit_event("decider.event", {"event": "FORCE.release"})
+                return {"ok": True, "detail": {"released": True}}
             tier = payload["tier"]
             ttl_s = float(payload.get("ttl_s", 0.0))
+            # ttl_s ≤ 0 = 保持到下一条命令（sticky）；>0 = 到期回落自主决策
+            self._forced = True
+            self._forced_tier = tier
             self.forced_until_ms = (self._now_ms() + ttl_s * 1000.0) if ttl_s > 0 else None
             asg = tier_assignments(tier)
             diff = diff_placement(self.placement,
@@ -426,4 +448,6 @@ class DecisionFSM:
             "assignments": {b: a.model_dump() for b, a in self.placement.assignments.items()},
             "thresholds": self.cfg.thresholds.model_dump(),
             "last_applied_ms": self.last_applied_ms,
+            "force": {"active": self._forced, "tier": self._forced_tier,
+                      "until_ms": self.forced_until_ms},  # R5：控制台倒计时/保持提示用
         }
