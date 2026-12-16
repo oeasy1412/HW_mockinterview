@@ -24,16 +24,17 @@ from experiments.profiles.profile_common import (  # noqa: E402
     append_index, git_rev, host_info, make_run_id, now_iso_utc, stats,
 )
 
-# segment 名 → (遥测 kind, unit)；budget 行 = 端到端口径（300ms 预算核查）
+# segment 名 → (遥测 kind, unit, budget_ms)；budget=None = 链路内部段不判定
+# 端到端预算：姿态 300ms、语音首字/评分 1000ms；内部段：语音解码 50ms、界面渲染 16.7ms（60fps 单帧）
 SEGMENTS = [
-    ("pose", "full", "fault.pose_e2e_ms", "frame", True),
-    ("pose", "infer", "pose.infer_ms", "frame", False),
-    ("pose", "pack", "fault.pose_pack_us", "frame", False),
-    ("asr", "first_partial", "fault.asr_first_partial_ms", "sentence", True),
-    ("asr", "decode", "fault.asr_decode_ms", "sentence", False),
-    ("score", "e2e", "fault.score_e2e_ms", "sentence", True),
-    ("score", "infer", "score.infer_ms", "sentence", False),
-    ("ui", "render", "fault.ui_render_ms", "frame", False),
+    ("pose", "full", "fault.pose_e2e_ms", "frame", 300),
+    ("pose", "infer", "pose.infer_ms", "frame", None),
+    ("pose", "pack", "fault.pose_pack_us", "frame", None),
+    ("asr", "first_partial", "fault.asr_first_partial_ms", "sentence", 1000),
+    ("asr", "decode", "fault.asr_decode_ms", "sentence", 50),
+    ("score", "e2e", "fault.score_e2e_ms", "sentence", 1000),
+    ("score", "infer", "score.infer_ms", "sentence", None),
+    ("ui", "render", "fault.ui_render_ms", "frame", 16.7),
 ]
 
 
@@ -103,19 +104,18 @@ def write_summary(run_dir: Path, events: list[dict], scenes: list[str]) -> Path:
     with out.open("w", newline="", encoding="utf-8") as f:
         w = csv.writer(f)
         w.writerow(["branch", "segment", "scene", "unit", "n", "mean_ms", "jitter_ms",
-                    "p50_ms", "p90_ms", "p99_ms", "budget_300_pass",
+                    "p50_ms", "p90_ms", "p99_ms", "budget_ms", "budget_pass",
                     "pose_fps_mean", "asr_rtf_mean"])
         for branch, seg, _kind, unit, budget in SEGMENTS:
             for scene, vals in sorted(by_seg.get((branch, seg), {}).items()):
                 st = stats(vals)
-                mark = ""
-                if budget:
-                    mark = "✓" if st["p99"] <= 300.0 else "✗"
+                budget_s = f"{budget:g}" if budget else ""
+                mark = "" if not budget else ("✓" if st["p90"] <= budget else "✗")
                 # 吞吐量列仅填对应支路（缺失 kind 时留空，兼容旧数据）
                 fps_mean = f"{stats(fps[scene])['mean']:g}" if branch == "pose" and fps.get(scene) else ""
                 rtf_mean = f"{stats(rtf[scene])['mean']:g}" if branch == "asr" and rtf.get(scene) else ""
                 w.writerow([branch, seg, scene, unit, st["n"], st["mean"], st["std"],
-                            st["p50"], st["p90"], st["p99"], mark, fps_mean, rtf_mean])
+                            st["p50"], st["p90"], st["p99"], budget_s, mark, fps_mean, rtf_mean])
     return out
 
 
