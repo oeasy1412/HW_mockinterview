@@ -25,6 +25,23 @@ DEFAULT_LOOP_IMAGE = "models/pose/person.jpg"
 REOPEN_SECS = 1.0  # 摄像头拔出/打开失败后的重开间隔
 
 
+def _crop_resize(bgr: np.ndarray, w: int, h: int) -> np.ndarray:
+    """居中裁到目标长宽比再等比缩放：直接拉伸会改变人体比例（预览与骨架全失真），裁剪只损视场角。"""
+    ch, cw = bgr.shape[:2]
+    if cw == w and ch == h:
+        return bgr
+    if cw / ch > w / h:  # 源更宽 → 裁两侧
+        nw = max(1, round(ch * w / h))
+        x0 = (cw - nw) // 2
+        bgr = bgr[:, x0:x0 + nw]
+    else:                # 源更高 → 裁上下
+        nh = max(1, round(cw * h / w))
+        y0 = (ch - nh) // 2
+        bgr = bgr[y0:y0 + nh, :]
+    interp = cv2.INTER_AREA if bgr.shape[0] > h else cv2.INTER_LINEAR
+    return cv2.resize(bgr, (w, h), interpolation=interp)
+
+
 class CameraWorker(threading.Thread):
     """采集线程（daemon=True，调用方 start()）；最新帧槽语义：只覆写不积压，read_latest() 丢帧读；设备失败每 1s 自动重开，frame_seq 不断档。"""
 
@@ -195,9 +212,7 @@ class CameraWorker(threading.Thread):
                 ok, bgr = cap.read()
             if not ok or bgr is None:
                 raise RuntimeError(f"video read failed at EOF rewind: {self._video_path}")
-            if bgr.shape[1] != w or bgr.shape[0] != h:  # soft-resize 到配置分辨率
-                bgr = cv2.resize(bgr, (w, h), interpolation=cv2.INTER_AREA)
-            return bgr
+            return _crop_resize(bgr, w, h)
         if self._device == "null":
             return self._null_frame(w, h)
         assert cap is not None
@@ -205,12 +220,10 @@ class CameraWorker(threading.Thread):
         ok, bgr = cap.read()
         if not ok or bgr is None:
             raise RuntimeError("cap.read() returned no frame")
-        if bgr.shape[1] != w or bgr.shape[0] != h:  # 设备不支持目标尺寸 → 软 resize 兜底
-            bgr = cv2.resize(bgr, (w, h), interpolation=cv2.INTER_AREA)
-        return bgr
+        return _crop_resize(bgr, w, h)  # 设备给不出目标档 → 裁剪对齐长宽比，禁止拉伸
 
     def _ensure_format(self, cap: cv2.VideoCapture, w: int, h: int, fps: int) -> None:
-        """apply_preset 热切换落地：设备侧 set + BUFFERSIZE 重申；实际分辨率不符走软 resize。"""
+        """apply_preset 热切换落地：设备侧 set + BUFFERSIZE 重申；实际档位不符走裁剪（禁拉伸）。"""
         if self._applied == (w, h, fps):
             return
         cap.set(cv2.CAP_PROP_FRAME_WIDTH, w)
@@ -218,8 +231,10 @@ class CameraWorker(threading.Thread):
         cap.set(cv2.CAP_PROP_FPS, fps)
         cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
         got = (int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)))
-        if got != (w, h):
-            log.info("device gives %dx%d, soft-resize to %dx%d", got[0], got[1], w, h)
+        got_fps = cap.get(cv2.CAP_PROP_FPS)
+        if got != (w, h) or (got_fps and abs(got_fps - fps) > 1):
+            log.info("device gives %dx%d@%.0ffps, request %dx%d@%d（裁剪对齐长宽比）",
+                     got[0], got[1], got_fps, w, h, fps)
         self._applied = (w, h, fps)
 
     def _null_frame(self, w: int, h: int) -> np.ndarray:
@@ -228,7 +243,7 @@ class CameraWorker(threading.Thread):
             img = cv2.imread(str(self._loop_image_path), cv2.IMREAD_COLOR)
             if img is None:
                 raise RuntimeError(f"loop image unreadable: {self._loop_image_path}")
-            img = cv2.resize(img, (w, h), interpolation=cv2.INTER_AREA)
+            img = _crop_resize(img, w, h)
             self._loop_bgr = img
             self._loop_key = (w, h)
         # 每帧轻微亮度扰动（±3 循环）：JPEG 字节不完全相同，便于下游去重观测；编码开销真实保留

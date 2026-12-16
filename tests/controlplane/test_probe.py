@@ -71,7 +71,7 @@ def test_adaptive_frames_by_bw_est() -> None:
     tc = TelemetryClient("ws://127.0.0.1:1")
     s = ProbeSender(link, tc)
     s.bw_est_mbps = 0.5
-    assert s.burst_frames() == 1  # 0.5M×0.1s/8 = 6.25KB → clamp 16KB → 1 帧
+    assert s.burst_frames() == 4  # 0.5M×0.1s/8 = 6.25KB → clamp 64KB → 4 帧
     s.bw_est_mbps = 10.0
     assert s.burst_frames() == 8  # 125KB → 125K/16K = 7.6 → round 8
     s.bw_est_mbps = 100.0

@@ -217,7 +217,9 @@ class PlacementExecutor:
 
     async def _ttl_expire(self, ttl_s: float) -> None:
         await asyncio.sleep(ttl_s)
-        self._shaper.clear()
+        # 走命令同一路径解除：shaper 清除 + fault.inject(0) 事件照发，控制台徽章才能同步消失
+        await self.on_inject_weak_net({"rate_mbps": 0.0, "ttl_s": 0.0})
+
 
     # ---- 安全阀触发动作（不需要网络，不经决策器） ----
 

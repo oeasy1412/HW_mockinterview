@@ -1,5 +1,5 @@
 """ProbeSender — client :9000 主动探测发送器（带宽信号的上行半区）。
-每 period_s 发 clamp(bw_est×0.1s/8, 16KB, 128KB) 探测帧；echo 按 probe_id 聚 burst 取最小 RTT（抗排队膨胀，rtt 数据面源）。"""
+每 period_s 发 clamp(bw_est×0.1s/8, 64KB, 128KB) 探测帧；echo 按 probe_id 聚 burst 取最小 RTT（抗排队膨胀，rtt 数据面源）。"""
 
 from __future__ import annotations
 
@@ -16,7 +16,8 @@ from .reporter import TelemetryClient
 @dataclass
 class ProbeConfig:
     period_s: float = 2.0
-    min_burst_bytes: int = 16384
+    min_burst_bytes: int = 65536  # ≥4 帧：单帧 burst 在 server 端持续 <5ms 被判废，带宽样本永远出不来
+
     max_burst_bytes: int = 131072
     target_duration_ms: float = 100.0
     chunk: int = 16384  # 16KB 步进

@@ -172,9 +172,28 @@ function onMetric(m) {
 }
 // ===== 出题条与面试官追问（题库轮换 + 评分驱动三档话术） =====
 
+const QUESTION_POPUP_MS = 6000;  // 切题弹窗自动消隐（与追问气泡同节奏）
+let questionPopupTimer = 0;
+let lastQuestionText = null;
+
 function onQuestion(evt) {
+  // 切题判定用原文文本比较：同题重发（重连回放等）不弹，仅真正换题时重放一次
+  if (evt.text && evt.text !== lastQuestionText) {
+    lastQuestionText = evt.text;
+    showQuestionPopup(evt.text, evt.total ? `第 ${evt.index}/${evt.total} 题` : "");
+  }
   $("q-text").textContent = evt.text || "—";
   $("q-num").textContent = evt.total ? `第 ${evt.index}/${evt.total} 题` : "";
+}
+
+// 切题弹窗：居中整题原文重放（textContent 直出，不做任何加工），数秒后自动消隐
+function showQuestionPopup(text, num) {
+  $("qp-num").textContent = num;
+  $("qp-text").textContent = text;
+  const el = $("question-popup");
+  el.classList.add("show");
+  clearTimeout(questionPopupTimer);
+  questionPopupTimer = setTimeout(() => el.classList.remove("show"), QUESTION_POPUP_MS);
 }
 
 const FOLLOWUP_HIDE_MS = 6000;   // 追问气泡自动消隐
@@ -276,5 +295,19 @@ function showThumb(bytes) {
   thumbUrl = URL.createObjectURL(blob);
   thumb.src = thumbUrl;
 }
+
+// ===== 影像舞台自适应：按 main 可用面积 4:3 等比铺满（窗口缩放实时跟随） =====
+// 4:3 不变是硬约束：骨架归一化坐标与缩略图对齐依赖舞台不变形
+const stageEl = $("stage");
+const mainEl = document.querySelector("main");
+
+function fitStage() {
+  const scale = Math.min(mainEl.clientWidth / 4, mainEl.clientHeight / 3);
+  stageEl.style.width = `${Math.floor(scale * 4)}px`;
+  stageEl.style.height = `${Math.floor(scale * 3)}px`;
+}
+
+window.addEventListener("resize", fitStage);
+fitStage();
 
 connect();

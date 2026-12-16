@@ -8,8 +8,8 @@ session_label = "baseline-l3"
 
 [camera]
 device = "null"          # int = 真实摄像头（CAP_DSHOW）；"null" = person.jpg 循环器；路径 = 视频文件源
-width = 640
-height = 480
+width = 1280
+height = 960
 fps = 30
 jpeg_quality = 70
 

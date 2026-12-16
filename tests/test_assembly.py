@@ -123,10 +123,10 @@ def test_hello_ack_after_valve_keeps_high_epoch(app: ClientApp) -> None:
 
 
 def test_ui_announcement_and_camera_preset_match_effective_placement(app: ClientApp) -> None:
-    """patch ack 后 UI 公告 placement 与 router.snapshot 一致、相机预设读到生效档；目标取与 FSM 现况不同的同侧档保证 patch 真发（空 diff=no-op）。"""
-    # 先把相机预设打到与生效档无关的发散态，断言才有判别力
-    app.camera.apply_preset(320, 240, 15)
-    app._cam_preset = (320, 240, 15)
+    """patch ack 后 UI 公告 placement 与 router.snapshot 一致、推理流 preset 读到生效档
+    而相机设备保持配置默认（双流解耦：预览画质与档位无关）；目标取与 FSM 现况不同的同侧档保证 patch 真发。"""
+    # 把推理流 preset 打到与生效档无关的发散态，断言才有判别力
+    app._pose_feed_preset = (320, 240, 15)
 
     frames: list[dict] = []
     orig_publish = app._bus.publish
@@ -151,9 +151,12 @@ def test_ui_announcement_and_camera_preset_match_effective_placement(app: Client
         rt = snap["branches"][branch]
         assert info["tier"] == rt["tier"]
         assert info["backend"] == ("local" if rt["backend"] == "client" else "remote")
-    # 相机预设读到生效档：期望值从生效 placement 的 pose params 导出
+    # 推理流 preset 读到生效档（期望值从生效 placement 的 pose params 导出，无 preset 回落推理默认 640×480）
     pose_params = app.executor.placement.assignments["pose"].params or {}
     preset = pose_params.get("preset")
-    w, h = (int(x) for x in str(preset).lower().split("x")) if preset else (320, 240)
-    assert app._cam_preset == (w, h, 30)
+    w, h = (int(x) for x in str(preset).lower().split("x")) if preset else (640, 480)
+    fps = int(pose_params.get("fps", 30))
+    assert app._pose_feed_preset == (w, h, fps)
+    # 双流解耦不变量：相机设备预设恒为配置默认，不随档位漂移
+    assert app._cam_preset == (640, 480, 30)
     assert app.camera._fps == 30

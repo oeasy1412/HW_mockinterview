@@ -1,6 +1,6 @@
 <!doctype html>
 <!-- 面试者 UI：原生 JS 无框架，逻辑全在 app.js。
-     布局 = 顶部状态 / 档位徽章 / 题目条 / 评分面板 / 骨架canvas+缩略图+横幅+追问气泡 / 字幕条 -->
+     布局 = 顶部状态 / 档位徽章 / 题目条 / 评分面板 / 骨架canvas+缩略图+横幅+追问气泡+切题弹窗 / 字幕条 -->
 <html lang="zh">
 <head>
 <meta charset="utf-8">
@@ -46,7 +46,8 @@
     flex: 1; display: flex; align-items: center; justify-content: center;
     position: relative; min-height: 0;
   }
-  #stage { position: relative; width: 640px; height: 480px; max-width: 96vw; }
+  /* 640×480 仅作 JS 未加载时的兜底；实际尺寸由 app.js fitStage 按 main 可用区 4:3 等比设定 */
+  #stage { position: relative; width: 640px; height: 480px; }
   #thumb {
     position: absolute; inset: 0; width: 100%; height: 100%;
     object-fit: cover; display: block;
@@ -103,6 +104,20 @@
   #followup.mid  { background: var(--cyan); color: #06232a; }
   #followup.bad  { background: var(--red); color: #fff; }
   #followup.show { opacity: 1; transform: translate(-50%, 0); }
+  #question-popup {
+    position: absolute; left: 50%; top: 50%;
+    transform: translate(-50%, -50%) scale(.96);
+    background: var(--panel); border: 2px solid var(--cyan); border-radius: 14px;
+    padding: 24px 32px; max-width: 72vw; text-align: center;
+    font-size: 22px; line-height: 1.6; color: var(--text);
+    box-shadow: 0 10px 48px rgba(0, 0, 0, .55);
+    opacity: 0; pointer-events: none;
+    transition: opacity .25s ease, transform .25s ease;
+  }
+  #question-popup .qp-label {
+    display: block; color: var(--cyan); font-size: 13px; font-weight: 600; margin-bottom: 10px;
+  }
+  #question-popup.show { opacity: 1; transform: translate(-50%, -50%) scale(1); }
 </style>
 </head>
 <body>
@@ -136,6 +151,7 @@
     </div>
     <div id="banner"><span id="banner-text"></span></div>
     <div id="followup"></div>
+    <div id="question-popup"><span id="qp-num" class="qp-label"></span><span id="qp-text"></span></div>
   </main>
   <footer><div id="sub-text"></div></footer>
   <script src="/app.js"></script>

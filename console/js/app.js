@@ -7,8 +7,9 @@ import { renderSwimlane, updateSwimlane, updateSrvShade, createSpeedPlot,
 const store = createStore();
 const $ = (id) => document.getElementById(id);
 let thresholds = {};
-let plot = null, gauges = null, swimNodes = null;
+let plot = null, tiles = null, swimNodes = null;
 let ctrl = null;
+let injectRate = 0;  // 注入生效期间 BW 瓦片钉在注入值上（测量被钳住，注入值即网络事实）
 
 function fmtTs(ev) {
   const d = new Date(ev.wall_ts_ms || Date.now());
@@ -57,23 +58,49 @@ function routeEvent(ev) {
   const nowS = (ev.ts_ms || Date.now()) / 1000;
   switch (ev.kind) {
     case "net.bw_probe":
+      // 未测得（注入/断网 fresh=false）时本秒不更新：瓦片保留最后读数、曲线停走，不出横杠
+      if (!v.fresh || v.ewma_mbps == null) break;
       store.ring("bw", nowS, v);
-      plot && plot.push(nowS, v.ewma_mbps || 0, v.burst_mbps || 0, v.passive_mbps || 0);
+      plot && plot.push(nowS, v.burst_mbps, v.passive_mbps);  // 上图 = burst/passive；ewma 只进 BW 瓦片
+      if (!injectRate) tiles && tiles.update({ bw: v.ewma_mbps });
       break;
+    case "fault.inject": {
+      // 注入设置/解除/到期统一从这条事件上墙：徽章 + BW 瓦片钉值 + toast
+      const el = $("inject");
+      injectRate = v.rate_mbps > 0 ? v.rate_mbps : 0;
+      if (injectRate > 0) {
+        el.className = "badge i-on";
+        el.textContent = `弱网注入 ${injectRate}Mbps` + (v.ttl_s > 0 ? ` · ${v.ttl_s}s` : "");
+        tiles && tiles.update({ bw: injectRate });
+        logLine("fault", "inject", `媒体面限速 ${injectRate}Mbps 生效，带宽以注入值为准`);
+        toast(`弱网注入 ${injectRate}Mbps 生效`, "err");
+      } else {
+        el.className = "badge i-off";
+        el.textContent = "";
+        logLine("ack", "inject", "限速已解除，带宽恢复实时测量");
+        toast("弱网注入已解除", "ok");
+      }
+      break;
+    }
+
     case "net.rtt_ms":
-      gauges && gauges.update({ rtt: v.ewma_ms || v.rtt_ctrl_ms });
+      // 瓦片只认 hub 聚合事件（有 ewma_ms 键）：决策器同源，秒级一条稳定不跳；
+      // 探测原始事件（无 ewma_ms 键）只进平滑器，不上墙
+      if ("ewma_ms" in v) tiles && tiles.update({ rtt: v.ewma_ms ?? v.rtt_ctrl_ms ?? v.rtt_data_ms });
       break;
     case "ws.backlog_bytes":
-      gauges && gauges.update({ backlog_kb: Math.round((v.bytes_max || 0) / 1024) });
+      tiles && tiles.update({ backlog_kb: Math.round((v.bytes_max || 0) / 1024) });
       break;
     case "pose.fps":
-      gauges && gauges.update({ fps: v.fps });
+      tiles && tiles.update({ fps: v.fps });
       break;
     case "asr.rtf":
-      gauges && gauges.update({ rtf: v.rtf_ewma });
+      // server 中转块只带 rtf_last（rtf_ewma 仅本地引擎有），回退取值否则 server-asr 档瓦片恒空白
+      tiles && tiles.update({ rtf: v.rtf_ewma ?? v.rtf_last });
+
       break;
     case "score.infer_ms":
-      gauges && gauges.update({ laya: v.infer_ms });
+      tiles && tiles.update({ laya: v.infer_ms });
       break;
     case "fault.decider_event":
       logLine("ev", ev.kind, JSON.stringify(v));
@@ -108,8 +135,8 @@ function routeEvent(ev) {
 
 async function boot() {
   swimNodes = renderSwimlane($("swimlane"));
-  plot = createSpeedPlot($("speed"), thresholds);
-  gauges = renderSignals($("signals"), thresholds);
+  plot = createSpeedPlot($("speed"));
+  tiles = renderSignals($("signals"), thresholds);
   logLine("info", "boot", "console starting…");
 
   try {

@@ -12,16 +12,20 @@ import zlib
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
+import cv2
 import numpy as np
 
 from common.backends.types import ScoreResult
+from common.codec.jpeg import decode_jpeg, encode_jpeg
 from common.codec.keypoints import pack_keypoints
 from common.costmodel.params import load_params
 from common.costmodel.solver import solve_min_cut
 from common.engines.score_engine import RuleBackend
 from common.ratelimit import TokenBucket, assert_media_only
+from common.backends.types import Frame
 from common.schema.messages import MsgType
 from common.schema.placement import PlacementConfig
+from common.telemetry import Ewma, RateWindow
 from common.util.clock import MonoClock
 from common.util.config import load_toml, resolve_repo_path
 from common.util.logging import get_logger
@@ -58,6 +62,9 @@ from client.router.turn_manager import TurnManager
 from client.ui.server import KIND_SKELETON, KIND_THUMBNAIL, UiEventBus, UIServer
 
 log = get_logger("client.app")
+
+# 双流解耦单点：推理/上行流默认 640×480；预览分辨率由 [camera] 决定，档位 params.preset 可覆盖
+FEED_PRESET_DEFAULT = (640, 480)
 
 
 @dataclass
@@ -99,6 +106,9 @@ def load_client_config(path: str) -> ClientConfig:
     )
 
 
+_PROBE_FRAME_BYTES = 17408  # 探测帧 16KB+信封开销：令牌桶容量低于它则探测帧永远无法取到令牌
+
+
 class _LinkShaper:
     """INJECT_WEAK_NET 执行体 → DataPlaneLink 令牌桶适配（set_profile/clear 签名）。
     回环链路只落实速率档；latency/jitter/loss 不支持，计数在 stats。"""
@@ -115,10 +125,13 @@ class _LinkShaper:
             # 运行时守卫（铁律）：限速只许挂数据面 :9000；URL 无显式端口视为非 9000，拒绝。
             _port = urlsplit(self._link.url).port
             assert_media_only(_port if _port is not None else 0)
+            # 容量取"50ms×速率"与探测帧长的较大者：桶小于帧时探测帧取令牌必抛错，
+            # 发送循环崩溃重连、探测全灭，带宽读数冻结在注入前的旧值
+            burst = max(rate_mbps * 1e6 / 8.0 * 0.05, _PROBE_FRAME_BYTES)
             if self._link.bucket is None:
-                self._link.bucket = TokenBucket(rate_mbps * 1e6)
+                self._link.bucket = TokenBucket(rate_mbps * 1e6, burst_bytes=burst)
             else:
-                self._link.bucket.set_rate(rate_mbps * 1e6)
+                self._link.bucket.set_rate(rate_mbps * 1e6, burst_bytes=burst)
         else:
             self.clear()
 
@@ -143,6 +156,11 @@ class ClientApp:
         self._cam_preset = (int(cfg.camera.get("width", 640)),
                             int(cfg.camera.get("height", 480)),
                             int(cfg.camera.get("fps", 30)))
+        self._jpeg_quality = int(cfg.camera.get("jpeg_quality", 70))
+        # 双流解耦：相机设备恒按配置采集（预览清晰度与档位无关）；推理流不跟随相机分辨率，
+        # 否则远程档上行带宽随预览清晰度静默翻倍
+        self._pose_feed_preset = (*FEED_PRESET_DEFAULT, self._cam_preset[2])
+        self._pose_feed_remote = False
         self._thread_stop = threading.Event()
         self._threads: list[threading.Thread] = []
         self._tasks: list[asyncio.Task] = []
@@ -338,22 +356,50 @@ class ClientApp:
 
     # ------------------------------------------------------------------ 泵线程
 
+    def _downscale_for_feed(self, f: Frame, w: int, h: int) -> Frame:
+        """双流缝：推理流按档位 preset 缩放（预览缩略图始终原图）；同尺寸原帧直通零开销。"""
+        if (f.width, f.height) == (w, h):
+            return f
+        small = cv2.resize(decode_jpeg(f.jpeg), (w, h), interpolation=cv2.INTER_AREA)
+        return Frame(ts_ms=f.ts_ms, frame_seq=f.frame_seq,
+                     jpeg=encode_jpeg(small, quality=self._jpeg_quality),
+                     width=w, height=h)
+
     def _pose_main(self) -> None:
         last_thumb: tuple[int, float] | None = None  # (frame_seq, monotonic)；≈10fps 节流
         last_fed_seq: int | None = None  # 同一帧不重复推理/上行（read_latest 只取最新不弹窗）
+        last_feed_t = 0.0  # 推理流按档位 fps 节流（预览不受限）
+        fps_win = RateWindow(window_s=1.0, cap=240)
+        fps_ewma = Ewma(0.2)
+        last_fps_emit = 0.0
         while not self._thread_stop.is_set():
             try:
                 f = self.camera.read_latest()
                 if f is not None and f.frame_seq != last_fed_seq:
                     last_fed_seq = f.frame_seq
-                    self.router.feed_frame(f)
                     now = time.perf_counter()
                     if last_thumb is None or (
                         f.frame_seq != last_thumb[0] and now - last_thumb[1] >= 0.1
                     ):
-                        # 0x02 缩略图：真实摄像头画面 → 面试者 UI #thumb 图层（骨架叠加其上）
+                        # 0x02 缩略图：真实摄像头画面 → 面试者 UI #thumb 图层（骨架叠加其上）；
+                        # 始终原生分辨率，不随档位降级
                         self._bus.publish_binary(KIND_THUMBNAIL, f.jpeg)
                         last_thumb = (f.frame_seq, now)
+                    fw, fh, ffps = self._pose_feed_preset
+                    if last_feed_t == 0.0 or now - last_feed_t >= 1.0 / max(1, ffps):
+                        last_fed_seq = f.frame_seq
+                        last_feed_t = now
+                        self.router.feed_frame(self._downscale_for_feed(f, fw, fh))
+                        if self._pose_feed_remote:
+                            # 远端档推理不在本机、监控壳不发 fps：由喂帧路径上报帧率供瓦片显示
+                            fps_win.push(1.0, now)
+                            if last_fps_emit == 0.0 or now * 1000.0 - last_fps_emit >= 1000.0:
+                                fps = len(fps_win.values(now))
+                                fps_ewma.update(float(fps))
+                                self.telemetry.emit("pose.fps", {
+                                    "fps": fps, "ewma_fps": round(fps_ewma.value, 3),
+                                }, branch="pose")
+                                last_fps_emit = now * 1000.0
             except Exception:  # noqa: BLE001
                 log.exception("pose feed failed")
 
@@ -479,17 +525,19 @@ class ClientApp:
                  cfg.epoch, ack["ok"], ack["error"], ack["applied_ms"], ack["detail"])
         if ack["ok"] and self.executor.placement is not None:
             self.clink.send_placement(self.executor.placement.model_dump(mode="json"))
-            self._apply_camera_preset()
+            self._sync_pose_feed_preset()
             # ack 采纳后 UI 公告=生效真相。router.apply 中途经 on_status 发的
             # 公告读的是采纳前 executor 态（落后一个 epoch），此处以采纳后值覆盖。
             self._publish_placement()
 
-    def _apply_camera_preset(self) -> None:
+    def _sync_pose_feed_preset(self) -> None:
+        """双流解耦：相机恒按配置采集；档位 preset 热更新推理流缩放/限帧，缺省回落 640×480。"""
         p = self.executor.placement
         if p is None:
             return
         params = p.assignments["pose"].params or {}
-        w, h, f = self._cam_preset
+        w, h = FEED_PRESET_DEFAULT  # 无 preset 档位回落推理默认：上行带宽不随预览清晰度漂移
+        f = self._cam_preset[2]
         preset = params.get("preset")
         if preset:
             try:
@@ -499,10 +547,9 @@ class ClientApp:
                 pass
         if params.get("fps"):
             f = int(params["fps"])
-        if (w, h, f) != self._cam_preset:
-            self._cam_preset = (w, h, f)
-            self.camera.apply_preset(w, h, f)
-            log.info("camera preset -> %dx%d@%d", w, h, f)
+        self._pose_feed_preset = (w, h, f)
+        self._pose_feed_remote = p.assignments["pose"].side == "server"
+        log.info("pose feed preset -> %dx%d@%d (%s)", w, h, f, p.assignments["pose"].side)
 
     # ------------------------------------------------------------------ 回调
 
